@@ -1,5 +1,5 @@
 # 🤖 J.A.R.V.I.S.
-![Python version](https://img.shields.io/badge/python-3.11+-blue.svg)
+![Python version](https://img.shields.io/badge/python-3.11-blue.svg)
 ![Build: Modal](https://img.shields.io/badge/build-modal--optimized-orange)
 ![LLM: Abliterated](https://img.shields.io/badge/LLM-HuiHui--AI-purple)
 ![Sarcasm](https://img.shields.io/badge/sarcasm-100%25-brightgreen)
