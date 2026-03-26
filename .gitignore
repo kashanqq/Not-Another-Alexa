@@ -1,0 +1,22 @@
+.env
+.vscode
+
+# Python virtual environments
+venv/
+.venv/
+datasetvenv/
+.venv_cloud/
+.venv_cloud_test/
+__pycache__
+testvenv/
+fsvenv/
+
+# Audio/video files
+*.wav
+*.mp3
+*.flac
+*.mp4
+*.m4a
+*.ckpt
+
+Dataset/

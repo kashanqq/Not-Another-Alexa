@@ -1,0 +1,87 @@
+# 🤖 J.A.R.V.I.S.
+### *Just A Rather Very Intelligent System*
+
+> "Because setting a timer for boiling eggs isn't the pinnacle of AI."
+
+A personal digital companion inspired by Iron Man. This isn't just another corporate chatbot; it's a fully-fledged, proactive agent living on your PC. It monitors your system, understands your context, and actually helps with daily tasks. Engineered for cloud computing (Modal/vLLM) with a lightweight Windows client.
+
+---
+
+If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/Vast.ai, don't even try to run this. The project requires around 35-40 GB of video memory for comfortable streaming. Yes, that's a lot. But a living mind requires sacrifice (and transistors).
+
+## 🚀 Core Features
+
+### 🗣️ Next-Gen Voice Interface
+- **Instant Response**: Powered by **vLLM with Prefix Caching** for ultra-low Time-To-First-Token (TTFT) latency.
+- **STT (Whisper)**: Flawless, highly accurate speech recognition from any background noise.
+- **TTS (Fish Speech)**: Crystal-clear, emotional, and human-like voice streaming via WebSockets.
+- **Global Hotkey**: Just hold **`Alt+Space`** to talk to J.A.R.V.I.S. at any moment.
+
+### 🧠 Brains & Attitude
+- **Qwen 3.5 14B - Abliterated**: A heavy-hitting LLM tuned for a concise, ironic, and "alive" conversational style. Zero censorship, zero corporate fluff.
+- **ReAct Agent Architecture**: J.A.R.V.I.S. doesn't just talk; he reasons and uses tools to interact with your OS.
+- **Long-Term Memory**: Built-in **RAG** (Retrieval-Augmented Generation) using vector embeddings so he actually remembers your preferences and past conversations.
+
+### 👁️ System Awareness & Proactivity
+- **Activity Tracker**: The client watches your active windows, CPU/GPU/RAM load, and idle time.
+- **Proactive Initiation**: He will literally start a conversation if you've been grinding code for hours straight or slacking off too long.
+- **Steam Integration**: Sees your library, can suggest a game to chill, or launch it directly via the Steam API.
+
+---
+
+## 🛠️ The Arsenal (Tools)
+J.A.R.V.I.S. has autonomous access to:
+
+- 📂 **`open_app`**: Launching any local files or applications.
+- 🌐 **`web_search`**: Pulling fresh data from Google.
+- ⌨️ **`type_text` & `press_keys`**: Typing and executing hotkeys on your behalf.
+- 🎮 **`steam_command`**: Managing game processes (launch/run).
+- 💾 **`remember`**: Saving crucial context to his long-term vector memory.
+
+---
+
+## 🏗️ Architecture
+The system is split into two independent layers:
+
+1. **Client (Windows)**: Sits quietly in your system tray. Captures audio, monitors OS context, and executes local actions.
+2. **Server (Core)**: A high-performance FastAPI backend deployed on **Modal**. Handles the heavy lifting (LLM, STT, TTS) on serious cloud GPUs.
+
+## ⚙️ Tech Stack
+- **Backend**: Python, FastAPI, WebSockets.
+- **Cloud Infrastructure**: [Modal](https://modal.com/) (A10G/L4 Server GPUs).
+- **AI Models**:
+  - **LLM**: Qwen 2.5/3.5 14B (Abliterated).
+  - **STT**: Whisper (openai-whisper).
+  - **TTS**: Fish Speech s2-pro.
+  - **Memory**: Sentence-Transformers.
+
+---
+
+## 🚀 Quick Start
+
+### 📡 Server-Side (Modal)
+Spin up the cloud backend:
+1. **Install CLI**: `pip install modal`
+2. **Authenticate**: `modal token new`
+3. **Deploy**:
+   ```bash
+   modal run cloud_orchestrator.py
+   ```
+*(The orchestrator automatically provisions vLLM and the server infrastructure).*
+
+### 💻 Client-Side (Windows)
+1. **Dependencies**: `pip install -r requirements.txt`
+2. **Setup**: Set your `SERVER_URL` in the `.env` file.
+3. **Launch**:
+   ```bash
+   python -m jarvis.client.main
+   ```
+
+---
+
+## ⌨️ Usage Guide
+- **`Alt+Space`** — Hold to record your voice. Release to send the command.
+- **System Tray** — Look for the **"J"** icon to monitor status or tweak settings.
+- **Autonomous Mode** — Just leave it running. He'll chime in if your system hits an anomaly or you need a break.
+
+*«As you wish, boss.» — J.A.R.V.I.S.*
