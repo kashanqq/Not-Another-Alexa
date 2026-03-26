@@ -6,7 +6,7 @@
 A personal digital companion inspired by Iron Man. This isn't just another corporate chatbot; it's a fully-fledged, proactive agent living on your PC. It monitors your system, understands your context, and actually helps with daily tasks. Engineered for cloud computing (Modal/vLLM) with a lightweight Windows client.
 
 ---
-
+# WARNING
 If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/Vast.ai, don't even try to run this. The project requires around 35-40 GB of video memory for comfortable streaming. Yes, that's a lot. But a living mind requires sacrifice (and transistors).
 
 ## 🚀 Core Features
