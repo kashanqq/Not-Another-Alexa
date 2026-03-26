@@ -20,7 +20,7 @@ If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/
 
 ### 🗣️ Next-Gen Voice Interface
 - **Instant Response**: Powered by **vLLM with Prefix Caching** for ultra-low Time-To-First-Token (TTFT) latency.
-- **STT (Whisper)**: Flawless, highly accurate speech recognition from any background noise.
+- **STT (faster-whisper)**: Flawless, highly accurate Large-v2 speech recognition (batch_size=8) for speed and stability.
 - **TTS (Fish Speech)**: Кристально чистый и эмоциональный голос с потоковой передачей аудио чанками через WebSockets.
 - **Global Hotkey**: Just hold **`Alt+Space`** to talk to J.A.R.V.I.S. at any moment.
 
@@ -58,7 +58,7 @@ The system is split into two independent layers:
 - **Cloud Infrastructure**: [Modal](https://modal.com/) (A10G/L4 Server GPUs).
 - **AI Models**:
   - **LLM**: Qwen 2.5/3.5 14B (Abliterated).
-  - **STT**: Whisper (openai-whisper).
+  - **STT**: faster-whisper (Large-v2 / int8 / batched).
   - **TTS**: Fish Speech s2-pro.
   - **Memory**: Sentence-Transformers.
 
@@ -98,7 +98,7 @@ This project wouldn't be possible without these incredible technologies:
 
 *   **[Fish Speech](https://github.com/fishaudio/fish-speech)** — For the most human-like TTS on the market.
 *   **[HuiHui-AI](https://huggingface.co/huihui-ai)** — For the "Abliterated" LLM models that give J.A.R.V.I.S. his personality and reasoning.
-*   **[OpenAI Whisper](https://github.com/openai/whisper)** — For hearing the boss through all the noise.
+*   **[faster-whisper](https://github.com/SYSTRAN/faster-whisper)** — For hearing the boss through all the noise with maximum efficiency.
 *   **[vLLM](https://github.com/vllm-project/vllm)** — For the insanely fast token generation.
 
 *«As you wish, boss.» — J.A.R.V.I.S.*

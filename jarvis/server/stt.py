@@ -2,8 +2,8 @@ import io
 import time
 from faster_whisper import WhisperModel
 
-# According to requirements: "Whisper large-v3 on GPU"
-MODEL_SIZE = "large-v3"
+# Using Large-v2 as requested for stability/speed ratio
+MODEL_SIZE = "large-v2"
 
 # Reduce STT weight to 1.5GB using int8, so that Qwen on 16.5GB and XTTS fit in 24GB
 COMPUTE_TYPE = "int8"
@@ -44,6 +44,7 @@ def transcribe_audio_bytes(audio_bytes: bytes) -> str:
         segments, info = model.transcribe(
             audio_stream,
             beam_size=5,
+            batch_size=8,                   # Faster batch processing
             language="ru",                  # Fixed Russian for speed
             condition_on_previous_text=False # Don't pull previous audio context
         )
