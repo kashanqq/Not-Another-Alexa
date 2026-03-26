@@ -1,4 +1,10 @@
 # 🤖 J.A.R.V.I.S.
+![Python version](https://img.shields.io/badge/python-3.11+-blue.svg)
+![Build: Modal](https://img.shields.io/badge/build-modal--optimized-orange)
+![LLM: Abliterated](https://img.shields.io/badge/LLM-HuiHui--AI-purple)
+![Sarcasm](https://img.shields.io/badge/sarcasm-100%25-brightgreen)
+![Status](https://img.shields.io/badge/status-bossING-red)
+
 ### *Just A Rather Very Intelligent System*
 
 > "Because setting a timer for boiling eggs isn't the pinnacle of AI."
@@ -6,7 +12,8 @@
 A personal digital companion inspired by Iron Man. This isn't just another corporate chatbot; it's a fully-fledged, proactive agent living on your PC. It monitors your system, understands your context, and actually helps with daily tasks. Engineered for cloud computing (Modal/vLLM) with a lightweight Windows client.
 
 ---
-# WARNING
+
+# ⚠️ WARNING
 If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/Vast.ai, don't even try to run this. The project requires around 35-40 GB of video memory for comfortable streaming. Yes, that's a lot. But a living mind requires sacrifice (and transistors).
 
 ## 🚀 Core Features
@@ -14,11 +21,11 @@ If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/
 ### 🗣️ Next-Gen Voice Interface
 - **Instant Response**: Powered by **vLLM with Prefix Caching** for ultra-low Time-To-First-Token (TTFT) latency.
 - **STT (Whisper)**: Flawless, highly accurate speech recognition from any background noise.
-- **TTS (Fish Speech)**: Crystal-clear, emotional, and human-like voice streaming via WebSockets.
+- **TTS (Fish Speech)**: Кристально чистый и эмоциональный голос с потоковой передачей аудио чанками через WebSockets.
 - **Global Hotkey**: Just hold **`Alt+Space`** to talk to J.A.R.V.I.S. at any moment.
 
 ### 🧠 Brains & Attitude
-- **Qwen 3.5 14B - Abliterated**: A heavy-hitting LLM tuned for a concise, ironic, and "alive" conversational style. Zero censorship, zero corporate fluff.
+- **Qwen 2.5/3.5 14B - Abliterated**: A heavy-hitting LLM tuned for a concise, ironic, and "alive" conversational style. Zero censorship, zero corporate fluff.
 - **ReAct Agent Architecture**: J.A.R.V.I.S. doesn't just talk; he reasons and uses tools to interact with your OS.
 - **Long-Term Memory**: Built-in **RAG** (Retrieval-Augmented Generation) using vector embeddings so he actually remembers your preferences and past conversations.
 
@@ -83,5 +90,15 @@ Spin up the cloud backend:
 - **`Alt+Space`** — Hold to record your voice. Release to send the command.
 - **System Tray** — Look for the **"J"** icon to monitor status or tweak settings.
 - **Autonomous Mode** — Just leave it running. He'll chime in if your system hits an anomaly or you need a break.
+
+---
+
+## 🤝 Standing on the Shoulders of Giants
+This project wouldn't be possible without these incredible technologies:
+
+*   **[Fish Speech](https://github.com/fishaudio/fish-speech)** — For the most human-like TTS on the market.
+*   **[HuiHui-AI](https://huggingface.co/huihui-ai)** — For the "Abliterated" LLM models that give J.A.R.V.I.S. his personality and reasoning.
+*   **[OpenAI Whisper](https://github.com/openai/whisper)** — For hearing the boss through all the noise.
+*   **[vLLM](https://github.com/vllm-project/vllm)** — For the insanely fast token generation.
 
 *«As you wish, boss.» — J.A.R.V.I.S.*
