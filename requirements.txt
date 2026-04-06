@@ -1,7 +1,7 @@
 # --- Core Client Dependencies ---
 keyboard          # For global hotkeys (Alt+Space)
 sounddevice       # For audio recording and playback
-numpy             # High-performance array processing
+numpy<2           # High-performance array processing
 requests          # HTTP client for simple API calls
 websockets        # For real-time communication with the server
 psutil            # For monitoring CPU/RAM and process list

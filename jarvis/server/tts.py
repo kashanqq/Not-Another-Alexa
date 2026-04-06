@@ -15,13 +15,19 @@ import subprocess
 import struct
 import io
 import threading
+import asyncio
 import numpy as np
 import torch
+from dotenv import load_dotenv
 
-MODEL_DIR    = os.environ.get("FISH_SPEECH_MODEL_DIR", "/model/fish_speech")
-REF_AUDIO    = os.environ.get("FISH_REF_AUDIO",         "/model/reference.wav")
+load_dotenv()
+
+MODEL_DIR    = os.getenv("FISH_SPEECH_MODEL_DIR", "/model/fish_speech")
+REF_AUDIO    = os.getenv("FISH_REF_AUDIO", "/model/reference.wav")
 API_PORT     = 7865
-API_URL      = f"http://127.0.0.1:{API_PORT}"
+# If FISH_SPEECH_API_URL is set, TTS calls go to an external container (no local subprocess)
+API_URL      = os.getenv("FISH_SPEECH_API_URL", f"http://127.0.0.1:{API_PORT}")
+IS_EXTERNAL  = "127.0.0.1" not in API_URL and "localhost" not in API_URL
 SAMPLE_RATE  = 44100   # Fish Speech outputs 44.1 kHz
 
 
@@ -33,24 +39,46 @@ class TTSModule:
     def __init__(self):
         self.server_proc: subprocess.Popen | None = None
         self.sample_rate = SAMPLE_RATE
-        self._lock = threading.Lock()
+        self._lock = asyncio.Lock()
 
-    # Load / start
-    def init_model(self):
-        with self._lock:
-            if self._server_alive():
+    async def init_model(self):
+        async with self._lock:
+            if IS_EXTERNAL:
+                # External container — just wait for it to be ready
+                if await self._server_alive():
+                    return
+                print(f"⏳ Waiting for external Fish Speech at {API_URL}...")
+                import httpx
+                # Wait up to 180 seconds (3 minutes) for cold start
+                for _ in range(90):
+                    try:
+                        async with httpx.AsyncClient() as client:
+                            r = await client.get(f"{API_URL}/v1/health", timeout=2)
+                            if r.status_code < 500:
+                                print(f"✅ External Fish Speech ready at {API_URL}")
+                                return
+                    except Exception:
+                        pass
+                    await asyncio.sleep(2)
+                return
+
+            # Local mode only if not external
+            if await self._server_alive():
                 return
             self._start_server()
 
-    def _server_alive(self) -> bool:
-        if self.server_proc and self.server_proc.poll() is None:
-            try:
-                import httpx
-                r = httpx.get(f"{API_URL}/v1/health", timeout=2)
-                return r.status_code == 200
-            except Exception:
+    async def _server_alive(self) -> bool:
+        # In local mode, subprocess must be running
+        if not IS_EXTERNAL:
+            if not (self.server_proc and self.server_proc.poll() is None):
                 return False
-        return False
+        try:
+            import httpx
+            async with httpx.AsyncClient() as client:
+                r = await client.get(f"{API_URL}/v1/health", timeout=2)
+                return r.status_code == 200
+        except Exception:
+            return False
 
     def _download_if_needed(self):
         os.makedirs(MODEL_DIR, exist_ok=True)
@@ -80,26 +108,44 @@ class TTSModule:
         raise TTSError(f"No .pth decoder file found in {MODEL_DIR}")
 
     def _patch_reference_loader(self):
-        """Fix torchaudio bug in reference_loader.py (UnboundLocalError)."""
-        import glob
-        patterns = [
+        """Fix torchaudio bug in reference_loader.py (UnboundLocalError).
+        
+        Fish Speech has `import torchaudio` inside a try/except or local scope,
+        causing UnboundLocalError when it's referenced later. We force a 
+        module-level import at line 0 and comment out local ones.
+        """
+        paths = [
             "/root/fish_speech_repo/fish_speech/inference_engine/reference_loader.py",
             "/usr/local/lib/python3.11/site-packages/fish_speech/inference_engine/reference_loader.py",
+            # Local Windows fallbacks
+            os.path.join(os.getcwd(), "Dataset", "fish-speech", "fish_speech", "inference_engine", "reference_loader.py"),
+            os.path.join(os.getcwd(), "fish-speech", "fish_speech", "inference_engine", "reference_loader.py"),
         ]
-        for path in patterns:
-            for fpath in glob.glob(path):
-                try:
-                    with open(fpath, "r") as f:
-                        code = f.read()
-                    if "import torchaudio" not in code.split("\n")[0:10]:
-                        # Add import torchaudio at the beginning of the file after other imports
-                        if "import torchaudio" not in code:
-                            code = "import torchaudio\n" + code
-                            with open(fpath, "w") as f:
-                                f.write(code)
-                            print(f"🔧 Patched {fpath}: added import torchaudio")
-                except Exception as e:
-                    print(f"⚠️ Патч {fpath}: {e}")
+        import re
+        for fpath in paths:
+            try:
+                if not os.path.exists(fpath):
+                    continue
+                with open(fpath, "r") as f:
+                    content = f.read()
+                
+                # Check if already patched
+                if content.startswith("import torchaudio") and "# import torchaudio" in content:
+                    print(f"✅ {fpath} already patched.")
+                    continue
+                
+                # Force top-level import
+                if not content.startswith("import torchaudio"):
+                    content = "import torchaudio\n" + content
+                
+                # Comment out indented imports
+                content = re.sub(r'^(\s+)import torchaudio', r'\1# import torchaudio', content, flags=re.MULTILINE)
+                
+                with open(fpath, "w") as f:
+                    f.write(content)
+                print(f"🔧 Patched {fpath}: moved torchaudio to top-level and commented out local imports.")
+            except Exception as e:
+                print(f"⚠️ Patch {fpath}: {e}")
 
     def _start_server(self):
         self._patch_reference_loader()
@@ -112,6 +158,17 @@ class TTSModule:
         import json
 
         REPO_DIR = "/root/fish_speech_repo"
+        # Local Windows/Dev fallback
+        if not os.path.exists(REPO_DIR):
+            potential_paths = [
+                os.path.join(os.getcwd(), "Dataset", "fish-speech"),
+                os.path.join(os.getcwd(), "fish-speech"),
+            ]
+            for p in potential_paths:
+                if os.path.exists(p):
+                    REPO_DIR = p
+                    break
+
         api_script = os.path.join(REPO_DIR, "tools", "api_server.py")
 
         if not os.path.exists(api_script):
@@ -187,9 +244,9 @@ class TTSModule:
         with open(REF_AUDIO, "rb") as f:
             return base64.b64encode(f.read()).decode()
 
-    def generate_chunk_wav(self, text: str) -> bytes:
+    async def generate_chunk_wav(self, text: str) -> bytes:
         """Synthesizes text → RAW PCM int16 bytes (44100 Hz, mono)."""
-        self.init_model()
+        await self.init_model()
         text = self.clean_text(text)
         if not text:
             return b""
@@ -212,23 +269,102 @@ class TTSModule:
             payload["references"] = [{"audio": ref_b64, "text": ""}]
 
         try:
-            r = httpx.post(
-                f"{API_URL}/v1/tts",
-                json=payload,
-                timeout=60,
-                headers={"Content-Type": "application/json", "Accept": "audio/wav"},
-            )
-            r.raise_for_status()
+            async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
+                r = await client.post(
+                    f"{API_URL}/v1/tts",
+                    json=payload,
+                    headers={"Content-Type": "application/json", "Accept": "audio/wav"},
+                )
+                if r.status_code != 200:
+                    print(f"❌ Fish Speech Error ({r.status_code}): {r.text}")
+                    return b""
 
-            wav_bytes = r.content
-            # Parse WAV header and extract PCM data
-            return self._wav_to_pcm16(wav_bytes)
+                wav_bytes = r.content
+                # Parse WAV header and extract PCM data
+                return self._wav_to_pcm16(wav_bytes)
 
         except Exception as e:
-            print(f"❌ Fish Speech HTTP error: {e}")
+            print(f"❌ Fish Speech HTTP error: {repr(e)}")
             import traceback
             traceback.print_exc()
             return b""
+
+    async def async_generate_stream_pcm(self, text: str):
+        """Synthesizes text → yields RAW PCM int16 bytes on-the-fly."""
+        await self.init_model()
+        text = self.clean_text(text)
+        if not text:
+            return
+
+        import httpx
+        ref_b64 = self._get_ref_b64()
+        payload: dict = {
+            "text": text,
+            "format": "wav",
+            "streaming": True, # Target spec requests true streaming
+            "normalize": True,
+            "latency": "normal",
+            "max_new_tokens": 1024,
+            "top_p": 0.7,
+            "repetition_penalty": 1.2,
+            "temperature": 0.7,
+        }
+        if ref_b64:
+            payload["references"] = [{"audio": ref_b64, "text": ""}]
+
+        try:
+            print(f"📡 [Fish Speech] Requesting TTS for: '{text[:30]}...' via {API_URL}")
+            async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
+                async with client.stream(
+                    "POST",
+                    f"{API_URL}/v1/tts",
+                    json=payload,
+                    headers={"Content-Type": "application/json", "Accept": "audio/wav"},
+                ) as r:
+                    print(f"📡 [Fish Speech] Received headers, status: {r.status_code}")
+                    if r.status_code != 200:
+                        body = await r.aread()
+                        print(f"❌ Fish Speech Error ({r.status_code}): {body.decode()}")
+                        return
+                        
+                    is_first_chunk = True
+                    buffer = bytearray()
+                    
+                    async for chunk in r.aiter_bytes():
+                        # print(f"DEBUG: Received {len(chunk)} bytes from TTS")
+                        buffer.extend(chunk)
+                        
+                        if is_first_chunk and len(buffer) > 44:
+                            # Skip 44-byte WAV header chunk and set buffer to remaining
+                            buffer = buffer[44:]
+                            is_first_chunk = False
+                        
+                        if not is_first_chunk:
+                            # Provide safe int16 processing boundary (multiples of 2 bytes)
+                            cut = len(buffer) - (len(buffer) % 2)
+                            if cut > 0:
+                                parse_chunk = buffer[:cut]
+                                buffer = buffer[cut:]
+                                yield self._process_raw_pcm_chunk(bytes(parse_chunk))
+
+                    # Flush remainder
+                    if buffer and not is_first_chunk:
+                        cut = len(buffer) - (len(buffer) % 2)
+                        if cut > 0:
+                            yield self._process_raw_pcm_chunk(bytes(buffer[:cut]))
+
+        except Exception as e:
+            print(f"❌ Fish Speech Stream error: {repr(e)}")
+            import traceback
+            traceback.print_exc()
+
+    def _process_raw_pcm_chunk(self, raw: bytes) -> bytes:
+        if not raw:
+            return b""
+        # Converts to standard format, applies simple scaling if needed
+        audio = np.frombuffer(raw, dtype=np.int16)
+        # Note: assuming Fish Speech streaming returns mono 44100Hz
+        return audio.tobytes()
 
     def _wav_to_pcm16(self, wav_bytes: bytes) -> bytes:
         """Extracts PCM int16 data from WAV file."""
@@ -268,7 +404,7 @@ class TTSModule:
 class TextChunker:
     def __init__(self):
         self.buffer = ''
-        self.MIN_CHUNK_LEN = 40
+        self.MIN_CHUNK_LEN = 30
         self.MAX_CHUNK_LEN = 250
         self.is_first_chunk = True
 

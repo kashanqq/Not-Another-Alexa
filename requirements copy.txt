@@ -1,0 +1,27 @@
+# --- Core Client Dependencies ---
+keyboard          # For global hotkeys (Alt+Space)
+sounddevice       # For audio recording and playback
+numpy<2           # High-performance array processing
+requests          # HTTP client for simple API calls
+websockets        # For real-time communication with the server
+psutil            # For monitoring CPU/RAM and process list
+pywin32           # For Windows API integration (window tracking, etc.)
+python-dotenv     # For loading SERVER_URL from .env
+pynvml            # Optional: for NVIDIA GPU monitoring
+Pillow            # For tray icon image generation
+pystray           # For system tray icon support
+
+# --- Server & Shared Dependencies (if running server locally) ---
+fastapi           # Web framework for the backend
+uvicorn           # ASGI server to run FastAPI
+python-multipart  # For handling file uploads in FastAPI
+librosa           # For audio file processing
+soundfile         # For reading/writing audio files
+torch             # Core ML framework (STT/TTS core)
+torchaudio        # Audio processing extensions for PyTorch
+faster-whisper    # Highly optimized Whisper for STT
+sentence-transformers # For vector memory (RAG)
+transformers      # General NLP models
+httpx             # Async HTTP client
+huggingface-hub   # For downloading models from HF
+modal             # For cloud deployment and management

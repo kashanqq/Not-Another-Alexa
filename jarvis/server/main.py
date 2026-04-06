@@ -1,18 +1,17 @@
 import json
+import base64
+import asyncio
+import io
+import time
+import numpy as np
+import uvicorn
 from enum import Enum
 from typing import Dict, Any, Optional
-
 from fastapi import FastAPI, UploadFile, File, Form, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-import librosa
-import uvicorn
-import io
-import wave
 
-# Create FastAPI application
-app = FastAPI(title="J.A.R.V.I.S. Core Server", version="1.0.0")
+app = FastAPI(title="J.A.R.V.I.S. Core Server", version="2.0.0")
 
-# Module statuses for /health
 class ModuleStatus(str, Enum):
     OK = "ok"
     ERROR = "error"
@@ -26,12 +25,17 @@ class ServerStatus:
 
 state = ServerStatus()
 
+# Load services
+from jarvis.server.llm import LLMService
+from jarvis.server.stt import transcribe_audio_bytes, _get_model
+from jarvis.server.tts import TTSModule, TextChunker
+from jarvis.server.memory import memory_service
+
+llm_service = LLMService()
+tts_module = TTSModule()
+
 @app.get("/health")
 async def health_check():
-    """
-    Endpoint for checking the health of core modules.
-    The client or monitoring system pings here.
-    """
     return {
         "status": "online",
         "modules": {
@@ -42,302 +46,317 @@ async def health_check():
         }
     }
 
-
-from jarvis.server.llm import LLMService
-llm_service = LLMService()
-
-@app.post("/text")
-async def process_text(
-    text: str = Form(...),
-    metadata: str = Form("{}")  # JSON string from form
-):
-    """
-    Processing text request (for tests or commands).
-    Until TTS is integrated (Step 1.4), it returns a direct stream of text from LLM.
-    """
-    meta_json = json.loads(metadata)
-    print(f"📥 [POST /text] Request: {text}")
-    print(f"📊 [POST /text] Metadata: {meta_json}")
-
-    async def llm_streamer():
-        async for token in llm_service.generate_response_stream(text, meta_json):
-            yield token.encode("utf-8")
-
-    return StreamingResponse(
-        llm_streamer(),
-        media_type="text/plain"
-    )
-
-from jarvis.server.stt import transcribe_audio_bytes, _get_model
-
-from jarvis.server.tts import TTSModule, TextChunker
-tts_module = TTSModule()
-
-# 🔥 WARM-UP MODELS AT SERVER START 🔥
-print("🔥 Starting warm-up of STT, TTS and Embeddings...")
-try:
-    _get_model()              # Whisper STT
-    state.stt = ModuleStatus.OK
-    tts_module.init_model()   # TTS (XTTS or Fish Speech)
-    state.tts = ModuleStatus.OK
-    from jarvis.server.memory import memory_service
-    memory_service._lazy_load_model()  # Embeddings for memory
-    state.orchestrator = ModuleStatus.OK
-    print("✅ All models loaded and ready!")
-except Exception as e:
-    state.stt = ModuleStatus.ERROR
-    state.tts = ModuleStatus.ERROR
-    print(f"⚠️ Warm-up error: {e}")
-
-@app.post("/process")
-async def process_voice(
-    audio: UploadFile = File(...),
-    metadata: str = Form("{}")
-):
-    """
-    Main orchestrator endpoint for "Thin Client".
-    1. Accepts WAV (multipart/form-data) from user microphone + activity JSON (metadata)
-    2. STT -> recognizes text.
-    3. LLM -> generates response in a stream.
-    4. TTS -> speaks the text, breaks it into WAV chunks.
-    5. Returns: Chunked Streaming WAV + possible HTTP headers X-PC-Command
-    """
-    meta_json = json.loads(metadata)
-    audio_bytes = await audio.read()
-    
-    print(f"📥 [POST /process] Received audio: {len(audio_bytes)} bytes")
-    print(f"📊 [POST /process] Metadata: {meta_json}")
-
-    # STEP 1.2: Speech Recognition (STT)
-    text_request = transcribe_audio_bytes(audio_bytes)
-    print(f"User said: {text_request}")
-
-    # STEP 1.5: Module assembly (Generating TTS audio chunks from LLM stream)
-    async def audio_streamer():
-        print("▶️ [Streaming] Starting response generation...")
-        chunker = TextChunker()
-        tokens_received = 0
+# Warm-up
+@app.on_event("startup")
+async def startup_event():
+    print("🔥 Starting warm-up of STT and Embeddings...")
+    try:
+        _get_model()  # Whisper
+        state.stt = ModuleStatus.OK
+        print("✅ STT ready!")
         
-        try:
-            async for token in llm_service.generate_response_stream(text_request, meta_json):
-                tokens_received += 1
-                # Передаем токены в чанкер
-                ready_chunks = chunker.add_text_and_get_chunks(token)
-                for c in ready_chunks:
-                    print(f"🎙️ [TTS] Synthesizing chunk: {c}", flush=True)
-                    wav_chunk = tts_module.generate_chunk_wav(c)
-                    if wav_chunk:
-                        yield wav_chunk
-                        
-            # Generate remaining tail
-            tail = chunker.flush()
-            if tail:
-                print(f"🎙️ [TTS tail] Synthesizing chunk: {tail}", flush=True)
-                wav_chunk = tts_module.generate_chunk_wav(tail)
-                if wav_chunk:
-                    yield wav_chunk
-                    
-            print(f"⏹️ [Streaming] Completed. Tokens received: {tokens_received}")
-        except Exception as e:
-            print(f"❌ [Streaming] Fatal error in generator: {e}")
-
-    headers = {}
-    return StreamingResponse(
-        audio_streamer(),
-        media_type="audio/raw",
-        headers=headers
-    )
-
-
-import base64
+        memory_service._lazy_load_model()  # Embeddings
+        state.orchestrator = ModuleStatus.OK
+        print("✅ Embeddings ready!")
+        
+        # TTS init in background
+        async def _tts_warmup():
+            from jarvis.server.tts import API_URL
+            print(f"📡 TTS Target URL: {API_URL}")
+            try:
+                await tts_module.init_model()
+                state.tts = ModuleStatus.OK
+                print("✅ TTS ready!")
+            except Exception as e:
+                print(f"⚠️ TTS warm-up error: {e}")
+                state.tts = ModuleStatus.ERROR
+        
+        asyncio.create_task(_tts_warmup())
+        
+    except Exception as e:
+        print(f"⚠️ Warm-up error: {e}")
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    """
-    WebSocket channel (Phase 4.Client-Side). Transmits audio (or trigger text) and returns audio stream or commands (tools).
-    The connection is opened ONLY when something needs to be said or done.
-    """
-    await websocket.accept()
-    print("🔌 WebSocket connected!")
     try:
-        # 1. Waiting for the first initializing packet (Voice or Hidden text trigger)
-        msg = await websocket.receive_text()
-        req = json.loads(msg)
-        
-        meta_json = req.get("metadata", {})
-        text_request = ""
-        is_proactive = False
-        
-        if req.get("type") == "voice_request":
-            audio_bytes = base64.b64decode(req.get("audio_b64", ""))
-            text_request = transcribe_audio_bytes(audio_bytes)
-            if not text_request:
-                await websocket.send_text(json.dumps({"type": "end"}))
-                return
-            print(f"🗣️ User (WS) said: {text_request}")
-            
-        elif req.get("type") == "proactive_request":
-            text_request = req.get("prompt", "")
-            is_proactive = True
-            print(f"⏰ [Proactive trigger]: {text_request}")
-            
-        else:
-            await websocket.send_text(json.dumps({"type": "end"}))
+        await websocket.accept()
+        print("🔌 WebSocket connected (Streaming Mode)!")
+    except Exception as e:
+        print(f"⚠️ Handshake failed: {e}")
+        return
+    
+    audio_buffer = bytearray()
+    current_agent_task = None
+    metadata = {}
+    stable_text = ""
+    last_stt_time = time.time()
+    
+    # Queue for messages directed at the agent loop (e.g., tool results)
+    agent_msg_queue = asyncio.Queue()
+    ws_lock = asyncio.Lock()
+    last_sent_text = ""
+    
+    async def safe_send_bytes(data):
+        async with ws_lock:
+            if websocket.client_state.value != 3: # DISCONNECTED
+                await websocket.send_bytes(data)
+
+    async def safe_send_text(data):
+        async with ws_lock:
+            if websocket.client_state.value != 3: # DISCONNECTED
+                await websocket.send_text(data)
+
+    async def run_and_track_agent(text):
+        nonlocal current_agent_task, last_sent_text
+        if text == last_sent_text:
             return
-            
-        #  PHASE 3: Agentic cycle (ReAct Loop)
-        from jarvis.server.memory import memory_service
         
-        for step in range(3):
-            chunker = TextChunker()
-            is_tool_call = False
-            llm_buffer = ""
+        if current_agent_task and not current_agent_task.done():
+            current_agent_task.cancel()
+            try: await current_agent_task
+            except asyncio.CancelledError: pass
             
-            import asyncio
-            tts_queue = asyncio.Queue(maxsize=3)
+        last_sent_text = text
+        current_agent_task = asyncio.create_task(run_agent_loop(websocket, text, metadata, agent_msg_queue, safe_send_bytes, safe_send_text))
+
+    audio_received_count = 0
+    print(f"DEBUG: Starting receive loop for {websocket.client}")
+    try:
+        while True:
+            try:
+                raw_msg = await websocket.receive()
+            except RuntimeError:
+                print(f"🔌 Connection closed normally for {websocket.client}")
+                break
+            except Exception as e:
+                print(f"❌ Receive error for {websocket.client}: {e}")
+                break
             
-            async def tts_consumer():
+            if raw_msg["type"] == "websocket.disconnect":
+                print(f"🔌 Disconnected message for {websocket.client}")
+                break
+
+            if "bytes" in raw_msg and raw_msg["bytes"] is not None:
+                audio_data = raw_msg["bytes"]
+                audio_buffer.extend(audio_data)
+                
+                audio_received_count += 1
+                if audio_received_count % 50 == 0:
+                    print(f"📥 [Audio Flow]: {websocket.client} - Received {len(audio_data)} bytes (total: {len(audio_buffer)})")
+                
+                # Sliding Window STT logic
+                if len(audio_buffer) >= 32000 and (time.time() - last_stt_time) > 0.6:
+                    audio_chunk = bytes(audio_buffer) 
+                    if len(audio_chunk) % 2 != 0:
+                        audio_chunk = audio_chunk[:-1]
+                        
+                    final_audio = np.frombuffer(audio_chunk, dtype=np.int16).astype(np.float32) / 32768.0
+                    model = _get_model()
+                    
+                    try:
+                        segments, _ = model.transcribe(
+                            final_audio, 
+                            language="ru", 
+                            beam_size=1,
+                            vad_filter=True
+                        )
+                        segments = list(segments)
+                    except Exception as e:
+                        print(f"❌ Transcription error: {e}")
+                        segments = []
+
+                    buffer_duration = len(audio_chunk) / 32000.0
+                    
+                    new_stable = ""
+                    last_stable_end = 0.0
+                    unstable = ""
+                    
+                    for i, s in enumerate(segments):
+                        if i < len(segments) - 1 or s.end < buffer_duration - 0.6:
+                            new_stable += " " + s.text
+                            last_stable_end = s.end
+                        else:
+                            unstable += " " + s.text
+                            
+                    if new_stable.strip():
+                        stable_text += " " + new_stable.strip()
+                        stable_text = stable_text.strip()
+                        
+                        bytes_to_cut = int(last_stable_end * 16000) * 2
+                        bytes_to_cut = bytes_to_cut - (bytes_to_cut % 2)
+                        if bytes_to_cut > 0 and bytes_to_cut <= len(audio_buffer):
+                            audio_buffer = audio_buffer[bytes_to_cut:]
+                            
+                    current_full_text = (stable_text + " " + unstable).strip()
+                    if current_full_text and len(current_full_text) > len(last_sent_text) + 2:
+                        print(f"🔄 [Streaming STT]: '{current_full_text}'")
+                        await run_and_track_agent(current_full_text)
+                    elif not current_full_text and len(audio_buffer) > 160000:
+                        audio_buffer = audio_buffer[32000:]
+                        
+                    last_stt_time = time.time()
+                
+            elif "text" in raw_msg:
+                print(f"💬 [Text Msg]: {raw_msg['text'][:100]}...")
+                try:
+                    data = json.loads(raw_msg["text"])
+                    msg_type = data.get("type")
+                    
+                    if msg_type == "voice_start":
+                        metadata = data.get("metadata", {})
+                        audio_buffer = bytearray()
+                        stable_text = ""
+                        last_sent_text = ""
+                        last_stt_time = time.time()
+                        
+                    elif msg_type == "voice_end":
+                        if len(audio_buffer) >= 2:
+                            if len(audio_buffer) % 2 != 0:
+                                audio_buffer = audio_buffer[:-1]
+                            final_audio = np.frombuffer(audio_buffer, dtype=np.int16).astype(np.float32) / 32768.0
+                            model = _get_model()
+                            segments, _ = model.transcribe(final_audio, language="ru", beam_size=1, vad_filter=True)
+                            final_tail = " ".join([s.text for s in segments]).strip()
+                            if final_tail:
+                                stable_text += " " + final_tail
+                                stable_text = stable_text.strip()
+                            print(f"🗣️ [STT Final]: '{stable_text}'")
+                        
+                        if stable_text:
+                            await run_and_track_agent(stable_text)
+                        elif not current_agent_task:
+                            await safe_send_text(json.dumps({"type": "end"}))
+                            
+                        audio_buffer = bytearray()
+                        stable_text = ""
+                            
+                    elif msg_type == "proactive_request":
+                        await run_and_track_agent(data.get("prompt", ""))
+                        
+                    elif msg_type == "tool_result":
+                        await agent_msg_queue.put(data)
+                except json.JSONDecodeError:
+                    print("⚠️ Invalid JSON received")
+
+    except WebSocketDisconnect:
+        print("🔌 Disconnected.")
+    except Exception as e:
+        print(f"❌ Server WS Error: {e}")
+    finally:
+        if current_agent_task:
+            current_agent_task.cancel()
+
+
+async def run_agent_loop(websocket: WebSocket, text_request: str, metadata: dict, response_queue: asyncio.Queue, send_bytes_func, send_text_func):
+    """
+    Core ReAct loop for the agent.
+    1. LLM (Streaming) -> TTS (Chunks) -> WebSocket (Binary)
+    2. Tool Call -> WebSocket (Text) -> Wait for result -> Repeat
+    """
+    for step in range(3):
+        chunker = TextChunker()
+        llm_buffer = ""
+        is_tool_call = False
+        tts_queue = asyncio.Queue(maxsize=3)
+        
+        async def tts_consumer():
+            try:
                 while True:
-                    text_chunk = await tts_queue.get()
-                    if text_chunk is None:
+                    try:
+                        text_chunk = await tts_queue.get()
+                    except asyncio.CancelledError:
+                        break
+                        
+                    if text_chunk is None: 
                         tts_queue.task_done()
                         break
                     
-                    print(f"🎙️ [TTS WS] Synthesizing: {text_chunk}", flush=True)
+                    print(f"🎙️ [TTS Consumer] Received chunk: '{text_chunk}'")
                     try:
-                        wav_chunk = await asyncio.to_thread(tts_module.generate_chunk_wav, text_chunk)
-                        if wav_chunk:
-                            await websocket.send_text(json.dumps({
-                                "type": "audio",
-                                "audio_b64": base64.b64encode(wav_chunk).decode("utf-8")
-                            }))
-                    except Exception as e:
-                        print(f"❌ Error in TTS Consumer: {e}")
-                    finally:
+                        # Iterate through the generator manually to handle cancellation safely
+                        gen = tts_module.async_generate_stream_pcm(text_chunk)
+                        try:
+                            chunk_count = 0
+                            async for pcm_chunk in gen:
+                                if pcm_chunk:
+                                    chunk_count += 1
+                                    await send_bytes_func(pcm_chunk)
+                            print(f"✅ [TTS Consumer] Finished streaming {chunk_count} PCM chunks for text: '{text_chunk[:20]}...'")
+                        finally:
+                            await gen.aclose()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e: 
+                        if "disconnected" not in str(e).lower():
+                            print(f"❌ TTS Error: {e}")
+                        break
+                    finally: 
                         tts_queue.task_done()
+            except asyncio.CancelledError:
+                pass
 
-            consumer_task = asyncio.create_task(tts_consumer())
-            
-            # Для проактивного запроса скрываем его под видом системного/холостого, чтобы не засорять память как речь юзера
-            inject_user = (step == 0) and (not is_proactive)
-            pass_text = text_request if (step == 0) else ""
-            
-            try:
-                async for token in llm_service.generate_response_stream(pass_text, meta_json, inject_user=inject_user):
-                    llm_buffer += token
-                    
-                    if "{" in llm_buffer:
-                        is_tool_call = True
-                        continue 
-                        
-                    if not is_tool_call:
-                        ready_chunks = chunker.add_text_and_get_chunks(token)
-                        for c in ready_chunks:
-                            await tts_queue.put(c)
-            except Exception as e:
-                print(f"❌ Error in LLM stream generation: {e}")
-                await tts_queue.put(None)
-                await tts_queue.join()
-                await consumer_task
-                break
-            
-            if is_tool_call:
-                import re
-                match = re.search(r'\{[^{}]+\}', llm_buffer, re.DOTALL)
+        consumer_task = asyncio.create_task(tts_consumer())
+        
+        try:
+            inject_user = (step == 0)
+            async for token in llm_service.generate_response_stream(text_request if inject_user else "", metadata, inject_user=inject_user):
+                llm_buffer += token
+                if "{" in llm_buffer:
+                    is_tool_call = True
+                    continue
                 
-                if match:
-                    json_str = match.group(0)
-                    try:
-                        tool_data = json.loads(json_str)
-                        tool_name = tool_data.get("tool")
-                        if tool_name == "steamcommand": tool_name = "steam_command"
-                        param = tool_data.get("param", "")
-                        
-                        print(f"🛠️ [Agent Step {step}] Call: {tool_name}({param})")
-                        
-                        # 1. Tools executed on the SERVER (Memory)
-                        if tool_name == "remember":
-                            res = memory_service.remember(param)
-                            llm_service.add_to_history("user", f"[System Tool Result]: {res}")
-                        
-                        # 2. Tools executed on the CLIENT (PC, Web Search)
-                        else:
-                            # Instantly start synthesizing the voice "Doing it.", so there is no silence
-                            ack_text = "Doing it."
-                            if tool_name == "web_search": ack_text = "Opening search in this network."
-                            elif tool_name == "open_app": ack_text = f"Launching this device."
-                            elif tool_name == "steam_command": ack_text = "Connecting to Steam servers. Hope there's something interesting there."
-                            
-                            await tts_queue.put(ack_text)
-                            
-                            # Отправляем задачу клиенту
-                            await websocket.send_text(json.dumps({
-                                "type": "tool",
-                                "tool": tool_name,
-                                "param": param
-                            }))
-                            
-                            # Block and wait for formal confirmation from the client "I'm done"
-                            client_reply = await websocket.receive_text()
-                            reply_json = json.loads(client_reply)
-                            
-                            content = "ОК"
-                            if reply_json.get("type") == "tool_result":
-                                content = reply_json.get("content", "ОК")
-                                
-                            # Record in history so Jarvis REMEMBERS that he has already done this
-                            llm_service.add_to_history("assistant", f"[System] I successfully executed the command {tool_name} with parameter {param}. Result: {content}")
-                            
-                            # SPEED UP: Exit the loop immediately! 
-                            await tts_queue.put(None)
-                            await tts_queue.join()
-                            await consumer_task
-                            
-                            await websocket.send_text(json.dumps({"type": "end"}))
-                            return # Exit the endpoint
-                        
-                        # For the next step (only for remember)
-                        await tts_queue.put(None)
-                        await tts_queue.join()
-                        await consumer_task
-                        continue 
-                        
-                    except json.JSONDecodeError:
-                        print(f"❌ LLM gave invalid JSON: {json_str}")
-                        llm_service.add_to_history("user", "[System Error]: Invalid JSON, correct yourself.")
-                        await tts_queue.put(None)
-                        await tts_queue.join()
-                        await consumer_task
+                if not is_tool_call:
+                    ready_chunks = chunker.add_text_and_get_chunks(token)
+                    for c in ready_chunks:
+                        await tts_queue.put(c)
+        except asyncio.CancelledError:
+            consumer_task.cancel()
+            raise
+        except Exception as e:
+            print(f"❌ LLM error: {e}")
+        
+        tail = chunker.flush()
+        if tail and not is_tool_call:
+            print(f"DEBUG: Flushing tail text to TTS: '{tail}'")
+            await tts_queue.put(tail)
+        
+        await tts_queue.put(None)
+        await consumer_task
+        
+        if is_tool_call:
+            import re
+            match = re.search(r'\{[^{}]+\}', llm_buffer, re.DOTALL)
+            if match:
+                try:
+                    tool_data = json.loads(match.group(0))
+                    tool_name = tool_data.get("tool")
+                    param = tool_data.get("param", "")
+                    
+                    if tool_name == "remember":
+                        res = memory_service.remember(param)
+                        llm_service.add_to_history("User", f"[System Tool Result]: {res}")
                         continue
+                    else:
+                        # Client-side tools
+                        await send_text_func(json.dumps({"type": "tool", "tool": tool_name, "param": param}))
                         
-                # If JSON was not parsed
-                await tts_queue.put(None)
-                await tts_queue.join()
-                await consumer_task
-                break # Exit the Agent loop
-                
-            else:
-                # Normal text response (End)
-                tail = chunker.flush()
-                if tail:
-                    await tts_queue.put(tail)
-                    
-                await tts_queue.put(None)
-                await tts_queue.join()
-                await consumer_task
-                
-                # Flag of the end of the response generation to the client
-                await websocket.send_text(json.dumps({"type": "end"}))
-                break # Successful completion of the Agent loop
-                
-    except WebSocketDisconnect:
-        print("🔌 WebSocket client disconnected!")
-    except Exception as e:
-        print(f"❌ Error in WS: {e}")
+                        try:
+                            resp = await asyncio.wait_for(response_queue.get(), timeout=15.0)
+                            content = resp.get("content", "ОК")
+                            llm_service.add_to_history("Assistant", f"[System] Executed {tool_name}. Result: {content}")
+                            break
+                        except asyncio.TimeoutError:
+                            print(f"⚠️ Tool {tool_name} timed out.")
+                            break
+                except Exception as e:
+                    print(f"❌ Tool parse error: {e}")
+            break
+        else:
+            break
 
-def main():
-    print("🚀 Starting J.A.R.V.I.S server on FastAPI...")
-    uvicorn.run("jarvis.server.main:app", host="0.0.0.0", port=8001, reload=True)
+    # Send end of turn signal
+    await send_text_func(json.dumps({"type": "end"}))
+
 
 if __name__ == "__main__":
-    main()
+    uvicorn.run(app, host="0.0.0.0", port=8001)

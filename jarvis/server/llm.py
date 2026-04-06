@@ -3,15 +3,9 @@ import httpx
 from datetime import datetime
 import os
 
-# vLLM OpenAI-compatible server
-VLLM_URL = os.environ.get("VLLM_URL", "http://[IP_ADDRESS]")
-VLLM_MODEL = os.environ.get("VLLM_MODEL", "Qwen/Qwen2.5-14B-Instruct")
+# llama.cpp server URL
+VLLM_URL = os.environ.get("VLLM_URL", "http://127.0.0.1:8080")
 
-# ─────────────────────────────────────────────────────────────────
-# STATIC system prompt — NEVER changes between requests.
-# vLLM зwill cache its KV once and reuse it.
-# Dynamic data (time, window, CPU) goes into the user message.
-# ─────────────────────────────────────────────────────────────────
 _STATIC_SYSTEM_PROMPT = """
 Ты — Джарвис, личный цифровой компаньон Игоря. Ты не унылый корпоративный бот, а живой, рассудительный разум с тонким британским чувством юмора.
 
@@ -61,8 +55,8 @@ class LLMService:
 
     async def generate_response_stream(self, text: str, metadata: dict = None, inject_user: bool = True):
         """
-        Generates a response stream through vLLM (OpenAI-compatible API).
-        The system prompt is cached by vLLM prefix cache — TTFT is minimal.
+        Generates a response stream through llama.cpp API (/completion).
+        The system prompt is cached by llama.cpp.
         Dynamic context (time, window, CPU) is inserted into the user message.
         """
         metadata = metadata or {}
@@ -75,25 +69,24 @@ class LLMService:
         if inject_user and text:
             memories = memory_service.recall(text)
             context_prefix = self.build_context_prefix(metadata, memories)
-            # Dynamic data — only at the beginning of the user message, not in system
             user_content = context_prefix + text
-            self.add_to_history("user", user_content)
-
-        # system (static) + history (with context inside user messages)
-        messages = [self.get_system_message()] + self.history
+            self.add_to_history("User", user_content)
 
         if not inject_user and text:
-            messages.append({"role": "user", "content": context_prefix + f"[System trigger]: {text}"})
+            self.add_to_history("User", context_prefix + f"[System trigger]: {text}")
+
+        # Build raw text prompt for llama.cpp
+        prompt = _STATIC_SYSTEM_PROMPT + "\n"
+        for msg in self.history:
+            prompt += f"{msg['role']}: {msg['content']}\n"
+        prompt += "Assistant:"
 
         payload = {
-            "model": VLLM_MODEL,
-            "messages": messages,
+            "prompt": prompt,
             "stream": True,
-            "temperature": 0.9,
-            "top_p": 0.95,
-            "repetition_penalty": 1.15,
-            "presence_penalty": 0.6,
-            "max_tokens": 512,
+            "max_tokens": 256,
+            "temperature": 0.7,
+            "stop": ["\nUser:", "\n\n", "<|im_end|>"]
         }
 
         full_response = ""
@@ -101,7 +94,7 @@ class LLMService:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 async with client.stream(
                     "POST",
-                    f"{VLLM_URL}/v1/chat/completions",
+                    f"{VLLM_URL}/v1/completions", 
                     json=payload,
                     headers={"Content-Type": "application/json"}
                 ) as response:
@@ -115,18 +108,18 @@ class LLMService:
                             break
                         try:
                             data = json.loads(data_str)
-                            delta = data["choices"][0]["delta"]
-                            token = delta.get("content", "")
+                            # OpenAI format for completions
+                            token = data.get("choices", [{}])[0].get("text", "")
                             if token:
                                 full_response += token
                                 yield token
                         except (json.JSONDecodeError, KeyError, IndexError):
                             pass
         except Exception as e:
-            error_msg = f" Error connecting to vLLM: {str(e)} "
+            error_msg = f" Error connecting to LLM: {str(e)} "
             full_response += error_msg
             yield error_msg
 
-        # Add the final response to history if it's not empty and not an error
         if full_response.strip():
-            self.history.append({"role": "assistant", "content": full_response.strip()})
+            self.add_to_history("Assistant", full_response.strip())
+

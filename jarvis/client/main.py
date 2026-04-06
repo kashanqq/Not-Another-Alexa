@@ -1,11 +1,12 @@
 import os
 import sys
 import time
-import wave
 import json
 import threading
 import io
 import queue
+import asyncio
+import base64
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,12 +23,10 @@ try:
     import win32gui
     import win32process
     import win32api
+    import websockets
 except ImportError as e:
-    print(f"❌ Error importing: {e}. Run: pip install keyboard sounddevice numpy requests psutil pywin32")
+    print(f"❌ Error importing: {e}. Run: pip install keyboard sounddevice numpy requests psutil pywin32 websockets")
     sys.exit(1)
-
-# Server address
-SERVER_URL = os.getenv("SERVER_URL")
 
 # Hotkey for tests (can be pressed)
 HOTKEY = "alt+space"
@@ -35,6 +34,7 @@ HOTKEY = "alt+space"
 # Audio settings (same as server)
 SAMPLE_RATE = 16000
 CHANNELS = 1
+CHUNK_SIZE = 1024 # Buffer size for streaming
 
 class ActivityTracker:
     def __init__(self):
@@ -161,35 +161,33 @@ class JarvisClient:
         self.activity_tracker = ActivityTracker()
         self.is_recording = False
         self.running = True
+        self.current_task = None  # Tracks active generation/playback request
         self._warmup_in_progress = False
+        self.audio_queue = queue.Queue()
         
         # Local proactive scheduler
         self.proactive_thread = threading.Thread(target=self._proactive_loop, daemon=True)
         self.proactive_thread.start()
         
-        # Server warm-up: immediately after launching the client, ping Modal to
-        # start the container and load models while the user is not speaking yet.
+        # Server warm-up
         warmup_thread = threading.Thread(target=self._warmup_server, daemon=True)
         warmup_thread.start()
         
-        # Sleep monitor: detects PC wake-up from sleep and immediately starts Modal warm-up.
+        # Sleep monitor
         sleep_monitor_thread = threading.Thread(target=self._sleep_wake_monitor, daemon=True)
         sleep_monitor_thread.start()
         
         print(f"🤖 Jarvis client started. Server: {SERVER_URL}")
-        print(f"🎙️ Hold [{HOTKEY}] to record.")
-        print(f"🔥 Server warm-up started in background...")
+        print(f"🎙️ Hold [{HOTKEY}] to record (Streaming mode).")
         
     def _warmup_server(self):
-        """Pings /health until Modal starts the container and loads all models."""
         if self._warmup_in_progress:
             return
         self._warmup_in_progress = True
         try:
-            max_wait = 150  # ждём максимум 2.5 минуты
+            max_wait = 150
             interval = 5
             elapsed = 0
-            print(f"⏳ Warming up server (may take ~90 sec on cold start)...")
             while elapsed < max_wait:
                 try:
                     r = requests.get(f"{SERVER_URL}/health", timeout=10)
@@ -200,42 +198,24 @@ class JarvisClient:
                         if stt_ok and tts_ok:
                             print(f"✅ Server is ready! ({elapsed} sec)")
                             return
-                        else:
-                            print(f"⏳ Server is starting... ({elapsed} sec) {data.get('modules', {})}")
                 except Exception:
-                    print(f"⏳ Waiting for server... ({elapsed} sec)")
+                    pass
                 time.sleep(interval)
                 elapsed += interval
-            print(f"⚠️ Server did not respond within {max_wait} sec.")
         finally:
             self._warmup_in_progress = False
 
     def _sleep_wake_monitor(self):
-        """
-        Detects PC wake-up from sleep.
-        Principle: if the gap between two 10-second sleep() calls is >30 seconds,
-        it means the system was asleep. Immediately start Modal warm-up.
-        Modal will automatically shut down after 30 minutes of inactivity during sleep — this is normal.
-        """
-        SLEEP_THRESHOLD = 30  # seconds: if pause > this, system was sleeping
+        SLEEP_THRESHOLD = 30
         last_tick = time.time()
-        
         while self.running:
             time.sleep(10)
             now = time.time()
-            gap = now - last_tick
-            
-            if gap > SLEEP_THRESHOLD:
-                # PC just woke up!
-                slept_min = int(gap / 60)
-                print(f"💤→☀️ Woke up! PC was sleeping for {slept_min} mins. Warming up server...")
-                # Starting warm-up in a separate thread to avoid blocking the monitor
+            if (now - last_tick) > SLEEP_THRESHOLD:
                 threading.Thread(target=self._warmup_server, daemon=True).start()
-            
             last_tick = now
                 
     def _proactive_loop(self):
-        """ Phase 4: Local scheduler. Does not keep WebSocket open, connects only when needed! """
         warned_idle = False
         warned_app = False
         warned_session = False
@@ -250,231 +230,190 @@ class JarvisClient:
                 app_name = metadata.get("app", "Неизвестно")
                 
                 trigger_prompt = None
-                
                 import random
                 
-                # Триггер долгой сессии (3600 секунд = 1 час)
                 if session_sec > 3600 and not warned_session:
                     warned_session = True
-                    trigger_prompt = random.choice([
-                        "Пользователь непрерывно работает за компьютером уже 1 час. Завяжи с ним живой диалог: спроси как он себя чувствует, не устал ли, побудь собеседником.",
-                        "Юзер сидит за экраном уже час без отдыха. Прояви 'заботу' в стиле Тони Старка, спроси всё ли у него хорошо с головой от такой нагрузки, и задай открытый вопрос.",
-                        "Прошел час непрерывной сессии. Поинтересуйся, как дела у пользователя. Будь собеседником — задай вопрос, чтобы он мог тебе ответить."
-                    ])
+                    trigger_prompt = "Пользователь работает уже 1 час. Завяжи живой диалог."
                 elif session_sec < 600:
                     warned_session = False
                 
-                # Триггеры (180 секунд = 3 минуты)
                 if idle_sec > 300 and not warned_idle:
                     warned_idle = True
-                    trigger_prompt = random.choice([
-                        "Пользователь уже 3 минуты не двигает мышь и ничего не делает. Сделай максимально саркастичное, резкое замечание Тони Старка об этом. На твое усмотрение: можешь предложить отдохнуть, поиграть или просто жестко подшутить.",
-                        "Юзер ушел в афк на 3 минуты и бросил этот комп. Съязви насчет того, что Тони Старку приходится ждать, и предложи запустить рандомную игру из Стим.",
-                        "Мышь не двигается 3 минуты. Сделай философский, но едкий комментарий о прокрастинации, и предложи что-то совершенно абсурдное или запуск игры."
-                    ])
+                    trigger_prompt = "Юзер отошел на 5 минут. Пошути об этом."
                 elif idle_sec < 10:
                     warned_idle = False
                     
-                if app_ms > 180000 and not warned_app:
-                    # Ignoring common browsers, messengers and store clients
-                    ignored_apps = [
-                        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "yandex.exe",
-                        "discord.exe", "telegram.exe", "viber.exe", "skype.exe",
-                        "spotify.exe", "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "explorer.exe",
-                        "Unknown"
-                    ]
-                    if app_name.lower() not in ignored_apps:
-                        warned_app = True
-                        trigger_prompt = random.choice([
-                            f"Пользователь завис в программе {app_name} уже на 3 минуты. Сделай саркастичное замечание Джарвиса и сам реши, что предложить: отдохнуть, открыть игру в Steam или просто дать колкий коммент.",
-                            f"Уже целых 3 минуты открыто одно и то же: {app_name}. Спроси его, не уснул ли он там, и предложи отвлечься на другую игру.",
-                            f"Ты заперт в ПК, а юзер пялится в {app_name} уже 3 минуты подряд. Вырази свое раздражение такой рутиной и предложи сменить деятельность."
-                        ])
-                elif app_ms < 60000:
-                    warned_app = False
-                    
                 if trigger_prompt:
-                    print(f"⏰ [Proactive trigger] Sending hidden request to server...")
-                    self.send_request("proactive_request", trigger_prompt, metadata)
-            except Exception as e:
+                    asyncio.run(self.send_request("proactive_request", trigger_prompt, metadata))
+            except:
                 pass
-        
-    def record_audio(self):
-        print("🔴 Recording started...")
-        frames = []
-        
-        def callback(indata, frames_count, time, status):
-            if self.is_recording:
-                frames.append(indata.copy())
-
-        stream = sd.InputStream(
-            samplerate=SAMPLE_RATE,
-            channels=CHANNELS,
-            dtype='int16',
-            callback=callback
-        )
-        
-        self.is_recording = True
-        stream.start()
-        
-        while keyboard.is_pressed(HOTKEY):
-            time.sleep(0.01)
-            
-        self.is_recording = False
-        stream.stop()
-        stream.close()
-        print("🟢 Recording finished. Sending to server...")
-        
-        if not frames:
-            return None
-            
-        audio_data = np.concatenate(frames, axis=0)
-        wav_io = io.BytesIO()
-        import wave
-        with wave.open(wav_io, 'wb') as wav_file:
-            wav_file.setnchannels(CHANNELS)
-            wav_file.setsampwidth(2)
-            wav_file.setframerate(SAMPLE_RATE)
-            wav_file.writeframes(audio_data.tobytes())
-            
-        return wav_io.getvalue()
 
     def execute_tool(self, tool_name: str, param: str) -> str:
         try:
             if tool_name == "open_app":
-                print(f"Opening: {param}")
                 os.startfile(param)
-                return f"Program {param} opened successfully."
+                return f"Program {param} opened."
             elif tool_name == "type_text":
-                print(f"Typing: {param}")
                 keyboard.write(param)
-                return f"Text '{param}' typed."
+                return f"Text typed."
             elif tool_name == "press_keys":
-                print(f"Pressing shortcut: {param}")
                 keyboard.send(param)
-                return f"Combination '{param}' pressed."
+                return f"Keys pressed."
             elif tool_name == "web_search":
-                print(f"Searching Google: {param}")
                 os.startfile(f"https://www.google.com/search?q={param}")
-                return f"Opened browser tab with search: {param}."
+                return "Search opened."
             elif tool_name == "steam_command":
-                print(f"🎮 Sending command to Steam: steam://{param}")
                 os.startfile(f"steam://{param}")
-                return f"Successfully sent command to Steam: {param}."
-            else:
-                return f"Unknown tool: {tool_name}"
+                return "Steam command sent."
+            return f"Unknown tool: {tool_name}"
         except Exception as e:
-            return f"Critical error executing tool {tool_name}: {e}"
+            return f"Error: {e}"
 
-    def send_request(self, req_type: str, data: str, metadata: dict):
-        """ Universal method for sending (both voice and hidden text proactive prompts) """
+    async def send_request(self, req_type: str, data: any, metadata: dict):
         ws_url = SERVER_URL.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
         try:
-            from websockets.sync.client import connect
-            import base64
-            
-            with connect(ws_url, close_timeout=3600) as websocket:
+            async with websockets.connect(ws_url, ping_timeout=None) as websocket:
                 if req_type == "voice_request":
-                    payload = {
-                        "type": "voice_request",
-                        "metadata": metadata,
-                        "audio_b64": base64.b64encode(data).decode("utf-8")
-                    }
+                    # Send initial metadata
+                    await websocket.send(json.dumps({
+                        "type": "voice_start",
+                        "metadata": metadata
+                    }))
+                    
+                    print("🎤 Recording & Streaming...")
+                    
+                    # Audio stream callback
+                    def callback(indata, frames, time, status):
+                        if self.is_recording:
+                            self.audio_queue.put(indata.copy().tobytes())
+
+                    stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=CHANNELS, dtype='int16', callback=callback)
+                    stream.start()
+                    self.is_recording = True
+                    
+                    # Task to send audio chunks
+                    async def audio_sender():
+                        while self.is_recording or not self.audio_queue.empty():
+                            try:
+                                chunk = self.audio_queue.get_nowait()
+                                await websocket.send(chunk)
+                            except queue.Empty:
+                                await asyncio.sleep(0.01)
+                        # Send end signal
+                        await websocket.send(json.dumps({"type": "voice_end"}))
+
+                    sender_task = asyncio.create_task(audio_sender())
+                    
+                    # Wait for hotkey release in a thread-safe way
+                    while keyboard.is_pressed(HOTKEY):
+                        await asyncio.sleep(0.05)
+                    
+                    self.is_recording = False
+                    stream.stop()
+                    stream.close()
+                    await sender_task
+                    
                 else:
-                    payload = {
+                    # Proactive or Text request
+                    await websocket.send(json.dumps({
                         "type": "proactive_request",
                         "metadata": metadata,
                         "prompt": data
-                    }
-                    
-                websocket.send(json.dumps(payload))
-                print("🔊 Waiting for response (stream or commands)...")
-                
-                stream = sd.OutputStream(samplerate=44100, channels=1, dtype='int16')
-                stream.start()
+                    }))
+
+                # Listen for response (audio or tools)
+                playback_queue = queue.Queue(maxsize=15) # Buffering 3-5 chunks natively + Python queue leeway
+                playback_running = [True]
+
+                def playback_worker():
+                    try:
+                        with sd.OutputStream(samplerate=44100, channels=1, dtype='int16') as stream:
+                            while playback_running[0]:
+                                try:
+                                    chunk = playback_queue.get(timeout=0.1)
+                                    if chunk is None: break
+                                    stream.write(chunk)
+                                except queue.Empty:
+                                    pass
+                    except Exception as e:
+                        if playback_running[0]: print(f"❌ Audio playback err: {e}")
+
+                pb_thread = threading.Thread(target=playback_worker, daemon=True)
+                pb_thread.start()
                 
                 try:
-                    for message in websocket:
-                        res = json.loads(message)
-                        if res.get("type") == "end":
-                            break
-                        elif res.get("type") == "audio":
-                            audio_np = np.frombuffer(base64.b64decode(res["audio_b64"]), dtype=np.int16)
+                    async for message in websocket:
+                        if isinstance(message, str):
+                            res = json.loads(message)
+                            if res.get("type") == "end":
+                                playback_queue.put(None)
+                                break
+                            elif res.get("type") == "tool":
+                                tool_result = self.execute_tool(res["tool"], res["param"])
+                                await websocket.send(json.dumps({"type": "tool_result", "content": tool_result}))
+                        else:
+                            # Binary message = Audio
+                            audio_np = np.frombuffer(message, dtype=np.int16)
                             if len(audio_np) > 0:
-                                stream.write(audio_np)
-                        elif res.get("type") == "tool":
-                            tool_name = res.get("tool")
-                            param = res.get("param")
-                            print(f"⚙️ Executing system command (Phase 3): {tool_name} ({param})")
-                            
-                            tool_result = self.execute_tool(tool_name, param)
-                            print(f"📤 Sending result to server:\n{tool_result}")
-                            
-                            websocket.send(json.dumps({
-                                "type": "tool_result",
-                                "content": tool_result
-                            }))
-                            
+                                playback_queue.put(audio_np)
                 finally:
-                    stream.stop()
-                    stream.close()
-                    print("✅ Session closed.")
+                    # Clean up and instantly stop playback if cancelled/done
+                    playback_running[0] = False
+                    # Allow a small amount of time for the thread to cleanly exit
+                    pb_thread.join(timeout=0.5)
                     
+        except asyncio.CancelledError:
+            # Client was interrupted!
+            print("🛑 Server request interupted by user.")
         except Exception as e:
-            print(f"❌ WebSocket error: {e}")
-
-    def on_hotkey(self):
-        if self.is_recording:
-            return 
-            
-        wav_bytes = self.record_audio()
-        if not wav_bytes: return
-            
-        metadata = self.activity_tracker.get_metadata()
-        print(f"📊 Sending context and audio via WebSocket...")
-        
-        self.send_request("voice_request", wav_bytes, metadata)
-
-    def create_image(self):
-        """ Создает простую иконку для трея """
-        from PIL import Image, ImageDraw
-        # Генерируем 64x64 черную иконку с белой буквой J
-        image = Image.new('RGB', (64, 64), color='black')
-        dc = ImageDraw.Draw(image)
-        dc.rectangle([16, 16, 48, 48], outline="white", width=4)
-        dc.text((26, 26), "J", fill="white")
-        return image
+            print(f"❌ WS Error: {e}")
 
     def run(self):
         from pystray import Icon, Menu, MenuItem
-        
-        print("✅ Client is ready and has left for the tray.")
-        
-        # Menu callbacks
+        from PIL import Image, ImageDraw
+
+        def create_image():
+            image = Image.new('RGB', (64, 64), color='black')
+            dc = ImageDraw.Draw(image)
+            dc.rectangle([16, 16, 48, 48], outline="white", width=4)
+            dc.text((26, 26), "J", fill="white")
+            return image
+
         def on_quit(icon, item):
-            print("🚪 Quitting...")
-            self.activity_tracker.running = False
+            self.running = False
             icon.stop()
             os._exit(0)
+
+        icon = Icon("Jarvis", create_image(), menu=Menu(MenuItem('Quit', on_quit)), title="Jarvis (Alt+Space)")
+        
+        def hotkey_loop():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
             
-        menu = Menu(
-            MenuItem('Quit', on_quit)
-        )
-        
-        icon = Icon("Jarvis", self.create_image(), menu=menu, title="Jarvis (Alt+Space)")
-        
-        # Checking for hotkey
-        def check_hotkey():
-            while True:
-                if keyboard.is_pressed(HOTKEY):
-                    # Blocker to prevent duplicates
-                    if not self.is_recording:
-                        self.on_hotkey()
-                time.sleep(0.05)
-                
-        threading.Thread(target=check_hotkey, daemon=True).start()
-        
-        # Keeps the icon running
+            async def main_loop():
+                while self.running:
+                    if keyboard.is_pressed(HOTKEY):
+                        if not self.is_recording:
+                            # Set recording flag immediately to prevent multiple tasks
+                            self.is_recording = True
+                            
+                            # Interrupt previous if running!
+                            if self.current_task and not self.current_task.done():
+                                print("🛑 Interrupting previous action...")
+                                self.current_task.cancel()
+                                try:
+                                    await self.current_task
+                                except asyncio.CancelledError:
+                                    pass
+                            
+                            metadata = self.activity_tracker.get_metadata()
+                            self.current_task = asyncio.create_task(self.send_request("voice_request", None, metadata))
+                    await asyncio.sleep(0.05)
+            
+            loop.run_until_complete(main_loop())
+
+        threading.Thread(target=hotkey_loop, daemon=True).start()
         icon.run()
 
 if __name__ == "__main__":

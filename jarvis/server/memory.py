@@ -3,9 +3,9 @@ import datetime
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-# Database is stored on persistent disk (on Modal this is /root/.ollama)
+# Database is stored on persistent disk (on Modal /model volume is available)
 # In local testing, it will be saved to the current folder
-DB_PATH = "/root/.ollama/memories.db"
+DB_PATH = "/model/memories.db"
 
 class LocalMemory:
     def __init__(self):
