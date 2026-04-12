@@ -9,10 +9,10 @@
 
 > "Because setting a timer for boiling eggs isn't the pinnacle of AI."
 
-# SUPPORT MORE THAN 80 LANGUAGES BY FASTER WHISPER AND FISH SPEECH.
+SUPPORT MORE THAN 80 LANGUAGES BY FASTER WHISPER AND FISH SPEECH.
 
-# I very want to some help or reccomendations for improving this project. 
-# If you have any ideas, please share them with me. I will be very grateful.
+### I very want to some help or reccomendations for improving this project. 
+### If you have any ideas, please share them with me. I will be very grateful.
 
 
 A personal digital companion inspired by Iron Man. This isn't just another corporate chatbot; it's a fully-fledged, proactive agent living on your PC. It monitors your system, understands your context, and actually helps with daily tasks. Engineered for cloud computing (Modal/vLLM) with a lightweight Windows client.
