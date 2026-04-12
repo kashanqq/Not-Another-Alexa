@@ -9,7 +9,11 @@
 
 > "Because setting a timer for boiling eggs isn't the pinnacle of AI."
 
-SUPPORT MORE THAN 80 LANGUAGES BY FASTER WHISPER AND FISH SPEECH
+# SUPPORT MORE THAN 80 LANGUAGES BY FASTER WHISPER AND FISH SPEECH.
+
+# I very want to some help or reccomendations for improving this project. 
+# If you have any ideas, please share them with me. I will be very grateful.
+
 
 A personal digital companion inspired by Iron Man. This isn't just another corporate chatbot; it's a fully-fledged, proactive agent living on your PC. It monitors your system, understands your context, and actually helps with daily tasks. Engineered for cloud computing (Modal/vLLM) with a lightweight Windows client.
 
@@ -27,7 +31,7 @@ If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/
 - **Global Hotkey**: Just hold **`Ctrl+Space`** to talk to J.A.R.V.I.S. at any moment.
 
 ### 🧠 Brains & Attitude
-- **Qwen 2.5/3.5 14B - Abliterated**: A heavy-hitting LLM tuned for a concise, ironic, and "alive" conversational style. Zero censorship, zero corporate fluff.
+- **Qwen 3.5 14B/Gemma 4 26B - Abliterated**: A heavy-hitting LLM tuned for a concise, ironic, and "alive" conversational style. Zero censorship, zero corporate fluff.
 - **ReAct Agent Architecture**: J.A.R.V.I.S. doesn't just talk; he reasons and uses tools to interact with your OS.
 - **Long-Term Memory**: Built-in **RAG** (Retrieval-Augmented Generation) using vector embeddings so he actually remembers your preferences and past conversations.
 
@@ -65,6 +69,17 @@ The system is split into two independent layers:
   - **Memory**: Sentence-Transformers.
 
 ---
+
+
+# IMPORTANT
+
+You can customize everything in the project. 
+Current project consumes about 70GB VRAM, *BUT* you can optimize it to consume less VRAM by using smaller models or quantization. For example, you can use Qwen 3.5 7B model instead of 14B model, and use lighter Fish-Speech, like Fish-Speech 1.5 or 2 instead of s2-pro. Also you can use smaller faster-whisper model, like faster-whisper medium or small instead of Large-v2.
+If you do it, consumes will be about 20gb vram, quality will be lower, and it will work on 90s cards. 
+Anyway, i recommend to use cloud services like Modal or Vast.ai for running this project.
+
+# In the future i will try to make able to run this project with out cloud services, and cold-start time will be less than 1 second.
+Approximately i will make it to july of 2026.
 
 ## 🚀 Quick Start
 
