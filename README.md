@@ -37,6 +37,11 @@ If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/
 - **Proactive Initiation**: He will literally start a conversation if you've been grinding code for hours straight or slacking off too long.
 - **Steam Integration**: Sees your library, can suggest a game to chill, or launch it directly via the Steam API.
 
+### Plans 📅
+- **Add Google Calendar integration**: Jarvis will tell to you about your schedule and remind you about upcoming events.
+- **Add Computer Vision features**: See what's on your screen, what you're doing, and react to it. Also see what's around you with your webcam and react to it.
+- **Add or train a little LLM for cold-start**: Jarvis will tell to you news, weather, etc. while big LLM is loading.
+
 ---
 
 ## 🛠️ The Arsenal (Tools)
@@ -71,7 +76,7 @@ The system is split into two independent layers:
 ### IMPORTANT
 
 You can customize everything in the project. 
-Current project consumes about 70GB VRAM, *BUT* you can optimize it to consume less VRAM by using smaller models or quantization. For example, you can use Qwen 3.5 7B model instead of 14B model, and use lighter Fish-Speech, like Fish-Speech 1.5 or 2 instead of s2-pro. Also you can use smaller faster-whisper model, like faster-whisper medium or small instead of Large-v2.
+Current project consumes about 70GB VRAM, *BUT* you can optimize it to consume less VRAM by using smaller models or quantization. For example, you can use Qwen 3.5 7B model instead of 26B model, and use lighter Fish-Speech, like Fish-Speech 1.5 or 2 instead of s2-pro. Also you can use smaller faster-whisper model, like faster-whisper medium or small instead of Large-v2.
 If you do it, consumes will be about 20gb vram, quality will be lower, and it will work on 90s cards. 
 Anyway, i recommend to use cloud services like Modal or Vast.ai for running this project.
 
