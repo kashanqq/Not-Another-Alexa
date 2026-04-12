@@ -68,14 +68,14 @@ The system is split into two independent layers:
 ---
 
 
-# IMPORTANT
+### IMPORTANT
 
 You can customize everything in the project. 
 Current project consumes about 70GB VRAM, *BUT* you can optimize it to consume less VRAM by using smaller models or quantization. For example, you can use Qwen 3.5 7B model instead of 14B model, and use lighter Fish-Speech, like Fish-Speech 1.5 or 2 instead of s2-pro. Also you can use smaller faster-whisper model, like faster-whisper medium or small instead of Large-v2.
 If you do it, consumes will be about 20gb vram, quality will be lower, and it will work on 90s cards. 
 Anyway, i recommend to use cloud services like Modal or Vast.ai for running this project.
 
-# In the future i will try to make able to run this project with out cloud services, and cold-start time will be less than 1 second.
+### In the future i will try to make able to run this project with out cloud services, and cold-start time will be less than 1 second.
 Approximately i will make it to july of 2026.
 
 ## 🚀 Quick Start
