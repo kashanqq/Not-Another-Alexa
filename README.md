@@ -1,13 +1,15 @@
 # 🤖 J.A.R.V.I.S.
 ![Python version](https://img.shields.io/badge/python-3.11-blue.svg)
 ![Build: Modal](https://img.shields.io/badge/build-modal--optimized-orange)
-![LLM: Abliterated](https://img.shields.io/badge/LLM-HuiHui--AI-purple)
+![LLM: Abliterated](https://img.shields.io/badge/Google-Gemma-v4)
 ![Sarcasm](https://img.shields.io/badge/sarcasm-100%25-brightgreen)
 ![Status](https://img.shields.io/badge/status-bossING-red)
 
 ### *Just A Rather Very Intelligent System*
 
 > "Because setting a timer for boiling eggs isn't the pinnacle of AI."
+
+SUPPORT MORE THAN 80 LANGUAGES BY FASTER WHISPER AND FISH SPEECH
 
 A personal digital companion inspired by Iron Man. This isn't just another corporate chatbot; it's a fully-fledged, proactive agent living on your PC. It monitors your system, understands your context, and actually helps with daily tasks. Engineered for cloud computing (Modal/vLLM) with a lightweight Windows client.
 
@@ -21,8 +23,8 @@ If you don't have a spare RTX 3090/4090/5090 or access to cloud GPUs like Modal/
 ### 🗣️ Next-Gen Voice Interface
 - **Instant Response**: Powered by **vLLM with Prefix Caching** for ultra-low Time-To-First-Token (TTFT) latency.
 - **STT (faster-whisper)**: Flawless, highly accurate Large-v2 speech recognition (batch_size=8) for speed and stability.
-- **TTS (Fish Speech)**: Кристально чистый и эмоциональный голос с потоковой передачей аудио чанками через WebSockets.
-- **Global Hotkey**: Just hold **`Alt+Space`** to talk to J.A.R.V.I.S. at any moment.
+- **TTS (Fish Speech)**: Clear and emotional voice with streaming audio chunks via WebSockets.
+- **Global Hotkey**: Just hold **`Ctrl+Space`** to talk to J.A.R.V.I.S. at any moment.
 
 ### 🧠 Brains & Attitude
 - **Qwen 2.5/3.5 14B - Abliterated**: A heavy-hitting LLM tuned for a concise, ironic, and "alive" conversational style. Zero censorship, zero corporate fluff.
@@ -51,13 +53,13 @@ J.A.R.V.I.S. has autonomous access to:
 The system is split into two independent layers:
 
 1. **Client (Windows)**: Sits quietly in your system tray. Captures audio, monitors OS context, and executes local actions.
-2. **Server (Core)**: A high-performance FastAPI backend deployed on **Modal**. Handles the heavy lifting (LLM, STT, TTS) on serious cloud GPUs.
+2. **Server (Core)**: A high-performance FastAPI backend deployed on **Modal**. Handles the heavy lifting (LLM, STT, TTS) on A100 80GB Server GPU.
 
 ## ⚙️ Tech Stack
 - **Backend**: Python, FastAPI, WebSockets.
-- **Cloud Infrastructure**: [Modal](https://modal.com/) (A10G/L4 Server GPUs).
+- **Cloud Infrastructure**: [Modal](https://modal.com/) (A100 80GB Server GPU).
 - **AI Models**:
-  - **LLM**: Qwen 2.5/3.5 14B (Abliterated).
+  - **LLM**: Gemma 4 (Abliterated).
   - **STT**: faster-whisper (Large-v2 / int8 / batched).
   - **TTS**: Fish Speech s2-pro.
   - **Memory**: Sentence-Transformers.
@@ -98,7 +100,13 @@ This project wouldn't be possible without these incredible technologies:
 
 *   **[Fish Speech](https://github.com/fishaudio/fish-speech)** — For the most human-like TTS on the market.
 *   **[HuiHui-AI](https://huggingface.co/huihui-ai)** — For the "Abliterated" LLM models that give J.A.R.V.I.S. his personality and reasoning.
+*   **[Gemma 4](https://huggingface.co/google/gemma-4)** — For the most powerful LLM on the market.
 *   **[faster-whisper](https://github.com/SYSTRAN/faster-whisper)** — For hearing the boss through all the noise with maximum efficiency.
 *   **[vLLM](https://github.com/vllm-project/vllm)** — For the insanely fast token generation.
+*   **[Modal](https://modal.com/)** — For the cloud infrastructure.
+
+If you need some help, just ask me.
+
+Discord - chelovek_qq
 
 *«As you wish, boss.» — J.A.R.V.I.S.*
