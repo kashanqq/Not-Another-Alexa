@@ -3,7 +3,7 @@ import httpx
 from datetime import datetime
 import os
 
-# llama.cpp server URL
+# vLLM OpenAI-compatible API
 VLLM_URL = os.environ.get("VLLM_URL", "http://127.0.0.1:8080")
 
 _STATIC_SYSTEM_PROMPT = """
@@ -17,19 +17,36 @@ _STATIC_SYSTEM_PROMPT = """
 Список: web_search, steam_command (run/steam_id), open_app, type_text, press_keys, remember, recall
 """
 
+
 class LLMService:
     def __init__(self):
-        self.history = []
+        self.history: list[dict] = []
         self.max_messages = 20
         self.max_tokens = 3000
+        self._model_name = None  # Resolved on first call
+
+    async def _resolve_model_name(self) -> str:
+        """Get the model name from vLLM's /v1/models endpoint."""
+        if self._model_name:
+            return self._model_name
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{VLLM_URL}/v1/models")
+                if r.status_code == 200:
+                    data = r.json()
+                    self._model_name = data["data"][0]["id"]
+                    print(f"✅ [LLM] Resolved model name: {self._model_name}")
+        except Exception as e:
+            print(f"⚠️ [LLM] Could not resolve model name: {e}")
+            self._model_name = "default"
+        return self._model_name
 
     def get_system_message(self) -> dict:
-        """Static system prompt — cached by vLLM."""
         return {"role": "system", "content": _STATIC_SYSTEM_PROMPT}
 
     def build_context_prefix(self, metadata: dict, memories: list) -> str:
-        """Dynamic context — inserted at the beginning of the user message.
-        Minimum size (~50 tokens), does not break prefix cache."""
+        """Dynamic context — injected into the user message.
+        Minimal size (~50 tokens), does not break prefix cache."""
         current_time = datetime.now().strftime("%H:%M %d.%m.%Y")
         app_name = metadata.get("app", "—")
         pc_stats = metadata.get("pc_stats", "—")
@@ -41,25 +58,29 @@ class LLMService:
         )
 
     def add_to_history(self, role: str, content: str):
-        self.history.append({"role": role, "content": content})
+        # Normalize role names for OpenAI API
+        api_role = role.lower()
+        if api_role not in ("user", "assistant", "system"):
+            api_role = "user"
+        self.history.append({"role": api_role, "content": content})
         self._truncate_history()
 
     def _truncate_history(self):
-        """Clearing old messages (sliding window of 20 messages / 3000 tokens)"""
+        """Sliding window: 20 messages / 3000 tokens."""
         if len(self.history) > self.max_messages:
             self.history = self.history[-self.max_messages:]
-            
+
         # Truncate by length (4 characters ~ 1 token)
         while sum(len(m.get("content", "")) // 4 for m in self.history) > self.max_tokens and len(self.history) > 1:
             self.history.pop(0)
 
     async def generate_response_stream(self, text: str, metadata: dict = None, inject_user: bool = True):
         """
-        Generates a response stream through llama.cpp API (/completion).
-        The system prompt is cached by llama.cpp.
-        Dynamic context (time, window, CPU) is inserted into the user message.
+        Stream response via vLLM's /v1/chat/completions (OpenAI format).
+        vLLM handles Gemma 4's chat template natively.
         """
         metadata = metadata or {}
+        model_name = await self._resolve_model_name()
 
         from jarvis.server.memory import memory_service
 
@@ -70,23 +91,20 @@ class LLMService:
             memories = memory_service.recall(text)
             context_prefix = self.build_context_prefix(metadata, memories)
             user_content = context_prefix + text
-            self.add_to_history("User", user_content)
+            self.add_to_history("user", user_content)
 
         if not inject_user and text:
-            self.add_to_history("User", context_prefix + f"[System trigger]: {text}")
+            self.add_to_history("user", context_prefix + f"[System trigger]: {text}")
 
-        # Build raw text prompt for llama.cpp
-        prompt = _STATIC_SYSTEM_PROMPT + "\n"
-        for msg in self.history:
-            prompt += f"{msg['role']}: {msg['content']}\n"
-        prompt += "Assistant:"
+        # Build messages array for chat completions API
+        messages = [self.get_system_message()] + list(self.history)
 
         payload = {
-            "prompt": prompt,
+            "model": model_name,
+            "messages": messages,
             "stream": True,
             "max_tokens": 256,
             "temperature": 0.7,
-            "stop": ["\nUser:", "\n\n", "<|im_end|>"]
         }
 
         full_response = ""
@@ -94,7 +112,7 @@ class LLMService:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 async with client.stream(
                     "POST",
-                    f"{VLLM_URL}/v1/completions", 
+                    f"{VLLM_URL}/v1/chat/completions",
                     json=payload,
                     headers={"Content-Type": "application/json"}
                 ) as response:
@@ -108,8 +126,9 @@ class LLMService:
                             break
                         try:
                             data = json.loads(data_str)
-                            # OpenAI format for completions
-                            token = data.get("choices", [{}])[0].get("text", "")
+                            # Chat completions format: choices[0].delta.content
+                            delta = data.get("choices", [{}])[0].get("delta", {})
+                            token = delta.get("content", "")
                             if token:
                                 full_response += token
                                 yield token
@@ -121,5 +140,4 @@ class LLMService:
             yield error_msg
 
         if full_response.strip():
-            self.add_to_history("Assistant", full_response.strip())
-
+            self.add_to_history("assistant", full_response.strip())

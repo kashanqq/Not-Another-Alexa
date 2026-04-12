@@ -40,42 +40,68 @@ class TTSModule:
         self.server_proc: subprocess.Popen | None = None
         self.sample_rate = SAMPLE_RATE
         self._lock = asyncio.Lock()
+        self._ready = False   # Set True once server confirmed alive — skip init on every chunk
 
     async def init_model(self):
+        # Fast path: already initialized, skip completely
+        if self._ready:
+            return
+
         async with self._lock:
+            # Double-checked locking — another coroutine may have initialized while we waited
+            if self._ready:
+                return
+
             if IS_EXTERNAL:
-                # External container — just wait for it to be ready
+                # External container — wait for it to be ready
                 if await self._server_alive():
+                    self._ready = True
                     return
                 print(f"⏳ Waiting for external Fish Speech at {API_URL}...")
                 import httpx
-                # Wait up to 180 seconds (3 minutes) for cold start
-                for _ in range(90):
+                # Wait up to 600 seconds for cold start/compilation (Modal blocks the request while starting)
+                for _ in range(120):
                     try:
                         async with httpx.AsyncClient() as client:
-                            r = await client.get(f"{API_URL}/v1/health", timeout=2)
+                            r = await client.get(f"{API_URL}/v1/health", timeout=300.0)
                             if r.status_code < 500:
                                 print(f"✅ External Fish Speech ready at {API_URL}")
+                                self._ready = True
                                 return
                     except Exception:
                         pass
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(5)
                 return
 
             # Local mode only if not external
             if await self._server_alive():
+                self._ready = True
                 return
             self._start_server()
+            self._ready = True
+
+    async def warm_up(self) -> bool:
+        """Send a tiny test request to confirm TTS generates audio end-to-end."""
+        try:
+            pcm = await self.generate_chunk_wav("Test.")
+            if pcm and len(pcm) > 0:
+                print(f"✅ [TTS] Warm-up OK, got {len(pcm)} bytes of PCM")
+                return True
+            print("⚠️ [TTS] Warm-up returned empty audio")
+            return False
+        except Exception as e:
+            print(f"⚠️ [TTS] Warm-up failed: {e}")
+            return False
 
     async def _server_alive(self) -> bool:
-        # In local mode, subprocess must be running
-        if not IS_EXTERNAL:
-            if not (self.server_proc and self.server_proc.poll() is None):
+        # If we started the subprocess ourselves, check it's still running
+        if not IS_EXTERNAL and self.server_proc is not None:
+            if self.server_proc.poll() is not None:
                 return False
         try:
             import httpx
             async with httpx.AsyncClient() as client:
-                r = await client.get(f"{API_URL}/v1/health", timeout=2)
+                r = await client.get(f"{API_URL}/v1/health", timeout=5)  # 5s — Modal can be slow
                 return r.status_code == 200
         except Exception:
             return False
@@ -227,9 +253,24 @@ class TTSModule:
             time.sleep(2)
         return False
 
+    _LOG_SKIP_PATTERNS = (
+        "it/s]",          # tqdm progress bars
+        "|          |",    # tqdm bar chars
+        "UserWarning",     # torch inductor noise
+        "warnings.warn",
+        "Online softmax",
+        "<|im_start|>",   # fish speech internal prompt dump
+        "<|im_end|>",
+        "<|voice|>",
+        "site-packages/torch",
+    )
+
     def _log_server(self, proc: subprocess.Popen):
         for line in proc.stdout:
-            print(f"[Fish Speech] {line.rstrip()}")
+            stripped = line.rstrip()
+            if any(p in stripped for p in self._LOG_SKIP_PATTERNS):
+                continue
+            print(f"[Fish Speech] {stripped}")
 
     # Audio generation
     def clean_text(self, text: str) -> str:
@@ -238,11 +279,48 @@ class TTSModule:
         return text.strip()
 
     def _get_ref_b64(self) -> str | None:
+        """Returns base64 encoded reference audio."""
         if not os.path.exists(REF_AUDIO):
             return None
         import base64
         with open(REF_AUDIO, "rb") as f:
             return base64.b64encode(f.read()).decode()
+
+    async def warm_up(self) -> bool:
+        """Send a real TTS request with a LONG timeout to wait out torch.compile().
+        Returns True if synthesis succeeded, False on timeout/error.
+        Fish Speech compile can take 330+ seconds — must use >600s timeout.
+        """
+        print("🔥 [TTS] Warm-up synthesis started (waiting for torch.compile, may take 5+ min)...")
+        import httpx
+        payload = {
+            "text": "Инициализация завершена.",
+            "format": "wav",
+            "streaming": True,
+            "normalize": True,
+            "latency": "normal",
+            "max_new_tokens": 512,
+            "top_p": 0.7,
+            "temperature": 0.7,
+        }
+        t0 = time.time()
+        try:
+            # Must use a dedicated client with very long timeout — compile takes 300-400s
+            async with httpx.AsyncClient(timeout=700.0, follow_redirects=True) as client:
+                async with client.stream("POST", f"{API_URL}/v1/tts", json=payload) as r:
+                    if r.status_code != 200:
+                        print(f"⚠️ [TTS] Warm-up got status {r.status_code}")
+                        return False
+                    # Drain the stream fully to confirm it works end-to-end
+                    async for _ in r.aiter_bytes():
+                        pass
+            elapsed = time.time() - t0
+            print(f"✅ [TTS] Warm-up done in {elapsed:.1f}s — torch compiled, ready for real requests.")
+            return True
+        except Exception as e:
+            elapsed = time.time() - t0
+            print(f"⚠️ [TTS] Warm-up failed after {elapsed:.1f}s: {e}")
+            return False
 
     async def generate_chunk_wav(self, text: str) -> bytes:
         """Synthesizes text → RAW PCM int16 bytes (44100 Hz, mono)."""
@@ -300,10 +378,11 @@ class TTSModule:
         ref_b64 = self._get_ref_b64()
         payload: dict = {
             "text": text,
-            "format": "wav",
-            "streaming": True, # Target spec requests true streaming
+            "format": "wav",       # Streaming only supports WAV format in recent Fish Speech versions
+            "chunk_length": 20,    # Lower chunk size for much faster TTFT (default is 200)
+            "streaming": True,     # True streaming
             "normalize": True,
-            "latency": "normal",
+            "latency": "balanced", # "balanced" or "normal"
             "max_new_tokens": 1024,
             "top_p": 0.7,
             "repetition_penalty": 1.2,
@@ -327,28 +406,28 @@ class TTSModule:
                         print(f"❌ Fish Speech Error ({r.status_code}): {body.decode()}")
                         return
                         
-                    is_first_chunk = True
                     buffer = bytearray()
-                    
+                    header_skipped = 0
                     async for chunk in r.aiter_bytes():
-                        # print(f"DEBUG: Received {len(chunk)} bytes from TTS")
                         buffer.extend(chunk)
                         
-                        if is_first_chunk and len(buffer) > 44:
-                            # Skip 44-byte WAV header chunk and set buffer to remaining
-                            buffer = buffer[44:]
-                            is_first_chunk = False
+                        # Strip 44-byte WAV header from the beginning of the stream
+                        if header_skipped < 44:
+                            skip_now = min(44 - header_skipped, len(buffer))
+                            buffer = buffer[skip_now:]
+                            header_skipped += skip_now
+                            if not buffer:
+                                continue
                         
-                        if not is_first_chunk:
-                            # Provide safe int16 processing boundary (multiples of 2 bytes)
-                            cut = len(buffer) - (len(buffer) % 2)
-                            if cut > 0:
-                                parse_chunk = buffer[:cut]
-                                buffer = buffer[cut:]
-                                yield self._process_raw_pcm_chunk(bytes(parse_chunk))
+                        # Provide safe int16 processing boundary (multiples of 2 bytes)
+                        cut = len(buffer) - (len(buffer) % 2)
+                        if cut > 0:
+                            parse_chunk = buffer[:cut]
+                            buffer = buffer[cut:]
+                            yield self._process_raw_pcm_chunk(bytes(parse_chunk))
 
                     # Flush remainder
-                    if buffer and not is_first_chunk:
+                    if buffer:
                         cut = len(buffer) - (len(buffer) % 2)
                         if cut > 0:
                             yield self._process_raw_pcm_chunk(bytes(buffer[:cut]))

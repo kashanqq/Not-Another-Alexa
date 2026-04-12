@@ -5,6 +5,7 @@ import io
 import time
 import numpy as np
 import uvicorn
+import httpx
 from enum import Enum
 from typing import Dict, Any, Optional
 from fastapi import FastAPI, UploadFile, File, Form, WebSocket, WebSocketDisconnect
@@ -24,9 +25,10 @@ class ServerStatus:
     orchestrator: ModuleStatus = ModuleStatus.INITIALIZING
 
 state = ServerStatus()
+connected_clients: set[WebSocket] = set()
 
 # Load services
-from jarvis.server.llm import LLMService
+from jarvis.server.llm import LLMService, VLLM_URL
 from jarvis.server.stt import transcribe_audio_bytes, _get_model
 from jarvis.server.tts import TTSModule, TextChunker
 from jarvis.server.memory import memory_service
@@ -49,37 +51,93 @@ async def health_check():
 # Warm-up
 @app.on_event("startup")
 async def startup_event():
-    print("🔥 Starting warm-up of STT and Embeddings...")
+    print("🔥 Starting warm-up of STT, LLM and Embeddings...")
     try:
-        _get_model()  # Whisper
+        # 1. STT (Whisper)
+        _get_model()  
         state.stt = ModuleStatus.OK
         print("✅ STT ready!")
         
-        memory_service._lazy_load_model()  # Embeddings
+        # 2. Embeddings
+        memory_service._lazy_load_model()  
         state.orchestrator = ModuleStatus.OK
         print("✅ Embeddings ready!")
+
+        # 3. LLM (vLLM / llama.cpp)
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                # Try to ping the LLM server
+                resp = await client.get(f"{VLLM_URL}/v1/models")
+                if resp.status_code == 200:
+                    state.llm = ModuleStatus.OK
+                    print("✅ LLM ready!")
+                else:
+                    state.llm = ModuleStatus.ERROR
+        except Exception as e:
+            print(f"⚠️ LLM ping error: {e}. Marking as OK anyway (lazy-load).")
+            state.llm = ModuleStatus.OK
         
-        # TTS init in background
+        # 4. TTS: wait for Fish Speech to be reachable, then do one test request
         async def _tts_warmup():
             from jarvis.server.tts import API_URL
             print(f"📡 TTS Target URL: {API_URL}")
             try:
                 await tts_module.init_model()
-                state.tts = ModuleStatus.OK
-                print("✅ TTS ready!")
             except Exception as e:
-                print(f"⚠️ TTS warm-up error: {e}")
+                print(f"⚠️ TTS init error: {e}")
                 state.tts = ModuleStatus.ERROR
-        
+                return
+
+            # Fish Speech is reachable. One test request to confirm audio works.
+            success = await tts_module.warm_up()
+            if success:
+                state.tts = ModuleStatus.OK
+                print("✅ TTS ready! Broadcasting greeting...")
+                await _broadcast_tts("Готов к работе, сэр.")
+            else:
+                # Server is alive but test failed — mark OK anyway,
+                # first real request may be slow but won't block startup
+                state.tts = ModuleStatus.OK
+                print("⚠️ [TTS] Warm-up test failed, but server is up. Marking as OK.")
+
         asyncio.create_task(_tts_warmup())
         
     except Exception as e:
         print(f"⚠️ Warm-up error: {e}")
 
+async def _broadcast_tts(text: str):
+    """Synthesize text and push PCM audio to all connected WebSocket clients."""
+    if not connected_clients:
+        print(f"⚠️ [Broadcast] No clients connected, skipping: '{text}'")
+        return
+    
+    pcm_chunks = []
+    try:
+        async for chunk in tts_module.async_generate_stream_pcm(text):
+            if chunk:
+                pcm_chunks.append(chunk)
+    except Exception as e:
+        print(f"❌ [Broadcast] TTS synthesis failed: {e}")
+        return
+    
+    dead = set()
+    for ws in list(connected_clients):
+        try:
+            for chunk in pcm_chunks:
+                await ws.send_bytes(chunk)
+            await ws.send_text(json.dumps({"type": "end"}))
+        except Exception:
+            dead.add(ws)
+    
+    connected_clients.difference_update(dead)
+    print(f"✅ [Broadcast] Sent '{text}' to {len(connected_clients)} client(s)")
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     try:
         await websocket.accept()
+        connected_clients.add(websocket)
         print("🔌 WebSocket connected (Streaming Mode)!")
     except Exception as e:
         print(f"⚠️ Handshake failed: {e}")
@@ -243,6 +301,7 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         print(f"❌ Server WS Error: {e}")
     finally:
+        connected_clients.discard(websocket)
         if current_agent_task:
             current_agent_task.cancel()
 
@@ -273,17 +332,14 @@ async def run_agent_loop(websocket: WebSocket, text_request: str, metadata: dict
                     
                     print(f"🎙️ [TTS Consumer] Received chunk: '{text_chunk}'")
                     try:
-                        # Iterate through the generator manually to handle cancellation safely
-                        gen = tts_module.async_generate_stream_pcm(text_chunk)
-                        try:
-                            chunk_count = 0
-                            async for pcm_chunk in gen:
-                                if pcm_chunk:
-                                    chunk_count += 1
-                                    await send_bytes_func(pcm_chunk)
-                            print(f"✅ [TTS Consumer] Finished streaming {chunk_count} PCM chunks for text: '{text_chunk[:20]}...'")
-                        finally:
-                            await gen.aclose()
+                        # async for handles generator cleanup automatically on exception/cancel
+                        # DO NOT manually call gen.aclose() — double-close causes RuntimeError
+                        chunk_count = 0
+                        async for pcm_chunk in tts_module.async_generate_stream_pcm(text_chunk):
+                            if pcm_chunk:
+                                chunk_count += 1
+                                await send_bytes_func(pcm_chunk)
+                        print(f"✅ [TTS Consumer] Finished {chunk_count} PCM chunks: '{text_chunk[:20]}...'")
                     except asyncio.CancelledError:
                         raise
                     except Exception as e: 

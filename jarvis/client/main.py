@@ -29,7 +29,7 @@ except ImportError as e:
     sys.exit(1)
 
 # Hotkey for tests (can be pressed)
-HOTKEY = "alt+space"
+HOTKEY = "ctrl+space"
 
 # Audio settings (same as server)
 SAMPLE_RATE = 16000
@@ -164,10 +164,12 @@ class JarvisClient:
         self.current_task = None  # Tracks active generation/playback request
         self._warmup_in_progress = False
         self.audio_queue = queue.Queue()
+        self.ready_event = threading.Event()
         
-        # Local proactive scheduler
-        self.proactive_thread = threading.Thread(target=self._proactive_loop, daemon=True)
-        self.proactive_thread.start()
+        self._tts_ready = False   # Separate flag: TTS specifically ready
+        
+        # Local proactive scheduler (will be started after warmup)
+        self.proactive_thread = None
         
         # Server warm-up
         warmup_thread = threading.Thread(target=self._warmup_server, daemon=True)
@@ -177,42 +179,80 @@ class JarvisClient:
         sleep_monitor_thread = threading.Thread(target=self._sleep_wake_monitor, daemon=True)
         sleep_monitor_thread.start()
         
-        print(f"🤖 Jarvis client started. Server: {SERVER_URL}")
-        print(f"🎙️ Hold [{HOTKEY}] to record (Streaming mode).")
+        print(f"🤖 [System] J.A.R.V.I.S. is initializing...")
+        print(f"🔗 [Server] Target: {SERVER_URL}")
         
     def _warmup_server(self):
+        """Warm up the server: poll /health until STT+LLM are ready, then STOP.
+        TTS readiness is checked passively on first hotkey press.
+        This prevents infinite polling that keeps Modal containers alive.
+        """
         if self._warmup_in_progress:
             return
         self._warmup_in_progress = True
         try:
-            max_wait = 150
-            interval = 5
+            max_wait = 300   # 5 min is enough to wake up Modal cold start
+            interval = 6
             elapsed = 0
+            
             while elapsed < max_wait:
                 try:
-                    r = requests.get(f"{SERVER_URL}/health", timeout=10)
+                    r = requests.get(f"{SERVER_URL}/health", timeout=15)
                     if r.status_code == 200:
                         data = r.json()
-                        stt_ok = data.get("modules", {}).get("stt") == "ok"
-                        tts_ok = data.get("modules", {}).get("tts") == "ok"
-                        if stt_ok and tts_ok:
-                            print(f"✅ Server is ready! ({elapsed} sec)")
-                            return
+                        mods = data.get("modules", {})
+                        
+                        stt_ok  = mods.get("stt")  == "ok"
+                        llm_ok  = mods.get("llm")  == "ok"
+                        tts_ok  = mods.get("tts")  == "ok"
+                        
+                        status_str = ", ".join([f"{k.upper()}: {v}" for k, v in mods.items()])
+                        print(f"\u23f3 [Warm-up] Status: {status_str}")
+
+                        if stt_ok and llm_ok:
+                            self.ready_event.set()
+                            if tts_ok:
+                                self._tts_ready = True
+                                print("✅ [System] All modules ready!")
+                            else:
+                                self._tts_ready = True  # Don't block on TTS compile
+                                print("✅ [System] STT + LLM ready! TTS may still compile on first use.")
+                            return  # STOP POLLING — server is alive, no need to keep pinging
+
                 except Exception:
-                    pass
+                    if elapsed == 0:
+                        print("📡 [System] Waiting for server response (Modal may be starting)...")
+                
                 time.sleep(interval)
                 elapsed += interval
+            
+            print("⚠️ [System] Warm-up timed out after 5 min. Starting anyway.")
+            self.ready_event.set()
+            self._tts_ready = True
         finally:
             self._warmup_in_progress = False
 
     def _sleep_wake_monitor(self):
+        """Detects system sleep/resume. Does a single fast health ping on wake,
+        does NOT start a full warmup loop to avoid keeping Modal alive forever.
+        """
         SLEEP_THRESHOLD = 30
         last_tick = time.time()
         while self.running:
             time.sleep(10)
             now = time.time()
             if (now - last_tick) > SLEEP_THRESHOLD:
-                threading.Thread(target=self._warmup_server, daemon=True).start()
+                print("💤 [System] Detected sleep/wake. Quick health check...")
+                try:
+                    r = requests.get(f"{SERVER_URL}/health", timeout=5)
+                    if r.status_code == 200:
+                        print("✅ [System] Server still alive after wake.")
+                    else:
+                        print("⚠️ [System] Server returned non-200, will re-warm on next hotkey press.")
+                        self.ready_event.clear()
+                except Exception:
+                    print("⚠️ [System] Server unreachable after wake. Will re-warm on next hotkey press.")
+                    self.ready_event.clear()
             last_tick = now
                 
     def _proactive_loop(self):
@@ -272,16 +312,19 @@ class JarvisClient:
 
     async def send_request(self, req_type: str, data: any, metadata: dict):
         ws_url = SERVER_URL.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
+        print(f"\n🔗 [WebSocket] Connecting to {ws_url}...")
         try:
             async with websockets.connect(ws_url, ping_timeout=None) as websocket:
+                print("✅ [WebSocket] Connected!")
                 if req_type == "voice_request":
                     # Send initial metadata
                     await websocket.send(json.dumps({
                         "type": "voice_start",
                         "metadata": metadata
                     }))
+                    print("📤 [WebSocket] Sent 'voice_start' + metadata")
                     
-                    print("🎤 Recording & Streaming...")
+                    print(f"🎤 [Recording] Recording & Streaming audio...")
                     
                     # Audio stream callback
                     def callback(indata, frames, time, status):
@@ -294,14 +337,17 @@ class JarvisClient:
                     
                     # Task to send audio chunks
                     async def audio_sender():
+                        chunks_sent = 0
                         while self.is_recording or not self.audio_queue.empty():
                             try:
                                 chunk = self.audio_queue.get_nowait()
                                 await websocket.send(chunk)
+                                chunks_sent += 1
                             except queue.Empty:
                                 await asyncio.sleep(0.01)
                         # Send end signal
                         await websocket.send(json.dumps({"type": "voice_end"}))
+                        print(f"📤 [WebSocket] Sent 'voice_end' (Audio chunks sent: {chunks_sent})")
 
                     sender_task = asyncio.create_task(audio_sender())
                     
@@ -312,10 +358,12 @@ class JarvisClient:
                     self.is_recording = False
                     stream.stop()
                     stream.close()
+                    print("🔇 [Recording] Stopped recording.")
                     await sender_task
                     
                 else:
                     # Proactive or Text request
+                    print(f"📤 [WebSocket] Sent 'proactive_request'")
                     await websocket.send(json.dumps({
                         "type": "proactive_request",
                         "metadata": metadata,
@@ -343,17 +391,28 @@ class JarvisClient:
                 pb_thread.start()
                 
                 try:
+                    print("👂 [WebSocket] Waiting for server response...")
+                    audio_chunks_recv = 0
                     async for message in websocket:
                         if isinstance(message, str):
                             res = json.loads(message)
-                            if res.get("type") == "end":
+                            msg_type = res.get("type", "unknown")
+                            print(f"📥 [WebSocket] Received text message: {msg_type}")
+                            
+                            if msg_type == "end":
+                                print(f"🏁 [WebSocket] Turn ended. Audio chunks received: {audio_chunks_recv}")
                                 playback_queue.put(None)
                                 break
-                            elif res.get("type") == "tool":
-                                tool_result = self.execute_tool(res["tool"], res["param"])
+                            elif msg_type == "tool":
+                                tool_name = res.get("tool")
+                                param = res.get("param", "")
+                                print(f"⚙️ [Tool] Executing: {tool_name}({param})")
+                                tool_result = self.execute_tool(tool_name, param)
+                                print(f"📤 [WebSocket] Sending tool result back...")
                                 await websocket.send(json.dumps({"type": "tool_result", "content": tool_result}))
                         else:
                             # Binary message = Audio
+                            audio_chunks_recv += 1
                             audio_np = np.frombuffer(message, dtype=np.int16)
                             if len(audio_np) > 0:
                                 playback_queue.put(audio_np)
@@ -365,11 +424,22 @@ class JarvisClient:
                     
         except asyncio.CancelledError:
             # Client was interrupted!
-            print("🛑 Server request interupted by user.")
+            print("🛑 [Client] Request interupted by user.")
         except Exception as e:
-            print(f"❌ WS Error: {e}")
+            print(f"❌ [WebSocket] Error: {e}")
 
     def run(self):
+        # Wait for server ready
+        while not self.ready_event.wait(timeout=1.0):
+            if not self.running: return
+
+        print(f"🎙️ [Ready] J.A.R.V.I.S. is online.")
+        print(f"👉 Press [{HOTKEY.upper()}] to talk.")
+
+        # Start proactive thread now that server is ready
+        self.proactive_thread = threading.Thread(target=self._proactive_loop, daemon=True)
+        self.proactive_thread.start()
+
         from pystray import Icon, Menu, MenuItem
         from PIL import Image, ImageDraw
 
@@ -385,7 +455,7 @@ class JarvisClient:
             icon.stop()
             os._exit(0)
 
-        icon = Icon("Jarvis", create_image(), menu=Menu(MenuItem('Quit', on_quit)), title="Jarvis (Alt+Space)")
+        icon = Icon("Jarvis", create_image(), menu=Menu(MenuItem('Quit', on_quit)), title=f"Jarvis ({HOTKEY.upper()})")
         
         def hotkey_loop():
             loop = asyncio.new_event_loop()
@@ -395,6 +465,13 @@ class JarvisClient:
                 while self.running:
                     if keyboard.is_pressed(HOTKEY):
                         if not self.is_recording:
+                            if not self.ready_event.is_set():
+                                # Server not ready: trigger a warmup in background
+                                threading.Thread(target=self._warmup_server, daemon=True).start()
+                                print("⏳ [System] Server warming up, try again in a moment...")
+                                await asyncio.sleep(1)
+                                continue
+                            
                             # Set recording flag immediately to prevent multiple tasks
                             self.is_recording = True
                             
